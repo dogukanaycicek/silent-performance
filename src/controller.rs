@@ -71,9 +71,9 @@ impl Drop for ClockGuard<'_> {
     }
 }
 
-/// Seconds between checks that the CPU limits are still what the profile wants
-/// (HP's own software writes them too).
-const CPU_LIMIT_CHECK_S: u32 = 5;
+/// HP's own software writes its CPU limits back about every 30 s, so they are checked every second
+/// (the power table is read every second anyway). Re-applying is logged at most this often.
+const CPU_LIMIT_LOG_EVERY_S: u64 = 300;
 
 fn bios_mode_value(mode: BiosMode) -> u8 {
     match mode {
@@ -219,7 +219,8 @@ fn work_loop(
     let mut gpu_limiter = GpuLimiter::default();
     let mut applied_performance: Option<PerformanceProfile> = None;
     let mut applied_clock_limit: Option<Option<u32>> = None;
-    let mut since_cpu_check: u32 = 0;
+    let mut reapplied_since_log: u32 = 0;
+    let mut last_reapply_log: Option<Instant> = None;
     let mut was_thermal_limited = false;
     let mut next_tick = Instant::now();
     loop {
@@ -259,18 +260,17 @@ fn work_loop(
         if is_admin && applied_performance != Some(performance) {
             apply_performance(bios, ryzen, &performance);
             applied_performance = Some(performance);
-            since_cpu_check = 0;
-        }
-        since_cpu_check += 1;
-        if since_cpu_check >= CPU_LIMIT_CHECK_S {
-            since_cpu_check = 0;
-            if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
-                if cpu_limits_drifted(table, &performance) {
+        } else if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
+            if cpu_limits_drifted(table, &performance) {
+                apply_cpu_limits(r, &performance);
+                reapplied_since_log += 1;
+                if last_reapply_log.is_none_or(|t| t.elapsed().as_secs() >= CPU_LIMIT_LOG_EVERY_S) {
                     log::write(format!(
-                        "CPU limits were changed to {:.0} W / {:.0} °C by something else; re-applying",
-                        table.stapm_limit_w, table.tctl_limit_c
+                        "CPU limits overwritten by other software ({:.0} W / {:.0} °C); re-applied {} time(s) since last note",
+                        table.stapm_limit_w, table.tctl_limit_c, reapplied_since_log
                     ));
-                    apply_cpu_limits(r, &performance);
+                    reapplied_since_log = 0;
+                    last_reapply_log = Some(Instant::now());
                 }
             }
         }

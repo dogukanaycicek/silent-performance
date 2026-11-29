@@ -26,7 +26,12 @@ pub fn write(message: impl AsRef<str>) {
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
         message.as_ref()
     );
+    let is_new = !path.exists();
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        if is_new {
+            // UTF-8 byte order mark, so Windows tools show "°C" correctly.
+            let _ = file.write_all(b"\xEF\xBB\xBF");
+        }
         let _ = file.write_all(line.as_bytes());
     }
 }
