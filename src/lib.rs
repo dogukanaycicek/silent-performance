@@ -10,6 +10,7 @@ pub mod gpu_limit;
 pub mod hp_bios;
 pub mod icon;
 pub mod log;
+pub mod paths;
 pub mod pawnio;
 pub mod ryzen;
 pub mod sensors;

@@ -26,18 +26,14 @@ fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
 }
 
-fn current_user() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    match std::env::var("USERDOMAIN") {
-        Ok(domain) if !domain.is_empty() => format!("{domain}\\{user}"),
-        _ => user,
-    }
+fn current_user() -> Result<String, String> {
+    crate::paths::user_name().ok_or_else(|| "could not read the user name".to_string())
 }
 
 /// Task definition. Settings that matter: no time limit (the default kills a task after 72 h),
 /// keep running on battery, normal priority (the default 7 is below normal).
-fn task_xml(exe: &Path, arguments: &str, at_logon: bool) -> String {
-    let user = xml_escape(&current_user());
+fn task_xml(exe: &Path, arguments: &str, at_logon: bool, user: &str) -> String {
+    let user = xml_escape(user);
     let triggers = if at_logon {
         format!("<LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId><Delay>PT5S</Delay></LogonTrigger>")
     } else {
@@ -84,10 +80,13 @@ fn schtasks(args: &[&str]) -> std::io::Result<()> {
 }
 
 fn create_task(name: &str, exe: &Path, arguments: &str, at_logon: bool) -> std::io::Result<()> {
+    let user = current_user().map_err(std::io::Error::other)?;
+    let dir = crate::paths::local_dir().ok_or_else(|| std::io::Error::other("no local app data folder"))?;
+    std::fs::create_dir_all(&dir)?;
     // schtasks reads the XML file as UTF-16 with a byte order mark.
-    let path = std::env::temp_dir().join(format!("silent-performance-task-{}.xml", std::process::id()));
+    let path = dir.join(format!("task-{}.xml", std::process::id()));
     let mut bytes = vec![0xFF, 0xFE];
-    for unit in task_xml(exe, arguments, at_logon).encode_utf16() {
+    for unit in task_xml(exe, arguments, at_logon, &user).encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
     std::fs::write(&path, bytes)?;
@@ -97,8 +96,7 @@ fn create_task(name: &str, exe: &Path, arguments: &str, at_logon: bool) -> std::
 }
 
 fn start_menu_shortcut() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(|dir| PathBuf::from(dir).join("Microsoft\\Windows\\Start Menu\\Programs\\Silent Performance.lnk"))
+    crate::paths::start_menu_programs().map(|dir| dir.join("Silent Performance.lnk"))
 }
 
 /// Start menu shortcut that runs `LAUNCH_TASK`, so opening the app asks for no UAC prompt.

@@ -243,7 +243,7 @@ impl Config {
     }
 
     fn path() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("SilentPerformance").join("config.toml"))
+        crate::paths::settings_dir().map(|dir| dir.join("config.toml"))
     }
 
     pub fn load() -> Self {

@@ -9,7 +9,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 const MAX_BYTES: u64 = 512 * 1024;
 
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("SilentPerformance").join("app.log"))
+    crate::paths::local_dir().map(|dir| dir.join("app.log"))
 }
 
 pub fn write(message: impl AsRef<str>) {
