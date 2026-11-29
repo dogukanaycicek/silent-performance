@@ -21,6 +21,14 @@ const RECOVER_CPU_C: f32 = 88.0;
 const RECOVER_GPU_C: f32 = 80.0;
 const RECOVER_SAMPLES: u32 = 10;
 
+/// Overheat boost: the GPU must sit at or above its temperature target, with the clock limit
+/// already working, for this long before the fans may go above the profile's ceiling.
+const BOOST_AFTER_S: u32 = 10;
+/// A boost lasts at most this long...
+const BOOST_MAX_S: u32 = 45;
+/// ...and is followed by this rest, so it can never become the normal fan speed.
+const BOOST_REST_S: u32 = 120;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FanCommand {
     None,
@@ -63,7 +71,8 @@ impl FanController {
         if self.emergency { (MAX_FAN_LEVEL as u32) * 100 } else { self.current_rpm as u32 }
     }
 
-    pub fn tick(&mut self, profile: &FanProfile, cpu_c: Option<f32>, gpu_c: Option<f32>) -> FanCommand {
+    /// One step per second. `boost` lets the fans run up to the profile's boost speed (see [`FanBoost`]).
+    pub fn tick(&mut self, profile: &FanProfile, cpu_c: Option<f32>, gpu_c: Option<f32>, boost: bool) -> FanCommand {
         let cpu = cpu_c.unwrap_or(0.0);
         let gpu = gpu_c.unwrap_or(0.0);
 
@@ -113,6 +122,10 @@ impl FanController {
             }
             None => profile.max_rpm as f32,
         };
+        let target = match profile.boost() {
+            Some(boost_rpm) if boost => target.max(boost_rpm as f32),
+            _ => target,
+        };
 
         if self.last_level.is_none() && self.current_rpm == 0.0 {
             self.current_rpm = target;
@@ -139,11 +152,57 @@ impl FanController {
     }
 }
 
+/// Decides when the fans may briefly go above the profile's ceiling: only after the GPU has stayed
+/// at its temperature target for a while although its clock is already being lowered, for at most
+/// [`BOOST_MAX_S`] seconds, and then not again for [`BOOST_REST_S`] seconds.
+#[derive(Debug, Default)]
+pub struct FanBoost {
+    hot_for_s: u32,
+    /// Seconds into the current boost.
+    active_for_s: Option<u32>,
+    rest_left_s: u32,
+}
+
+impl FanBoost {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn active(&self) -> bool {
+        self.active_for_s.is_some()
+    }
+
+    /// One step per second. `gpu_held_hot`: the clock limit is working and the GPU is still at or
+    /// above its target. Returns whether the boost is on for this second.
+    pub fn tick(&mut self, gpu_held_hot: bool) -> bool {
+        if let Some(seconds) = self.active_for_s {
+            if !gpu_held_hot || seconds >= BOOST_MAX_S {
+                self.active_for_s = None;
+                self.hot_for_s = 0;
+                self.rest_left_s = BOOST_REST_S;
+                return false;
+            }
+            self.active_for_s = Some(seconds + 1);
+            return true;
+        }
+        if self.rest_left_s > 0 {
+            self.rest_left_s -= 1;
+            return false;
+        }
+        self.hot_for_s = if gpu_held_hot { self.hot_for_s + 1 } else { 0 };
+        if self.hot_for_s >= BOOST_AFTER_S {
+            self.active_for_s = Some(1);
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const GAME: FanProfile = FanProfile { min_rpm: 2500, max_rpm: 4500, start_c: 62, full_c: 86 };
+    const GAME: FanProfile = FanProfile { min_rpm: 2500, max_rpm: 4500, start_c: 62, full_c: 86, boost_rpm: 5200 };
 
     #[test]
     fn curve_is_flat_outside_and_linear_inside() {
@@ -155,14 +214,14 @@ mod tests {
     #[test]
     fn first_tick_sends_the_curve_value() {
         let mut fan = FanController::default();
-        assert_eq!(fan.tick(&GAME, Some(74.0), Some(60.0)), FanCommand::SetLevels(35, 35));
+        assert_eq!(fan.tick(&GAME, Some(74.0), Some(60.0), false), FanCommand::SetLevels(35, 35));
     }
 
     #[test]
     fn never_sends_level_zero() {
-        let quiet = FanProfile { min_rpm: 1500, max_rpm: 2000, start_c: 60, full_c: 80 };
+        let quiet = FanProfile { min_rpm: 1500, max_rpm: 2000, start_c: 60, full_c: 80, boost_rpm: 2000 };
         let mut fan = FanController::default();
-        match fan.tick(&quiet, Some(30.0), Some(30.0)) {
+        match fan.tick(&quiet, Some(30.0), Some(30.0), false) {
             FanCommand::SetLevels(a, b) => assert!(a >= MIN_FAN_LEVEL && b >= MIN_FAN_LEVEL),
             other => panic!("unexpected {other:?}"),
         }
@@ -171,8 +230,8 @@ mod tests {
     #[test]
     fn short_spike_does_not_reach_full_speed() {
         let mut fan = FanController::default();
-        fan.tick(&GAME, Some(60.0), Some(55.0));
-        fan.tick(&GAME, Some(92.0), Some(55.0));
+        fan.tick(&GAME, Some(60.0), Some(55.0), false);
+        fan.tick(&GAME, Some(92.0), Some(55.0), false);
         assert!(fan.target_rpm() < 3400, "target {} after one spike", fan.target_rpm());
     }
 
@@ -180,24 +239,24 @@ mod tests {
     fn slows_down_only_after_hold_time() {
         let mut fan = FanController::default();
         for _ in 0..30 {
-            fan.tick(&GAME, Some(86.0), Some(70.0));
+            fan.tick(&GAME, Some(86.0), Some(70.0), false);
         }
         let high = fan.target_rpm();
         for _ in 0..(DOWN_HOLD_S - 1) {
-            fan.tick(&GAME, Some(50.0), Some(50.0));
+            fan.tick(&GAME, Some(50.0), Some(50.0), false);
         }
         assert_eq!(fan.target_rpm(), high);
-        fan.tick(&GAME, Some(50.0), Some(50.0));
+        fan.tick(&GAME, Some(50.0), Some(50.0), false);
         assert!(fan.target_rpm() < high);
     }
 
     #[test]
     fn repeats_level_before_bios_timeout() {
         let mut fan = FanController::default();
-        fan.tick(&GAME, Some(70.0), Some(60.0));
+        fan.tick(&GAME, Some(70.0), Some(60.0), false);
         let mut sent = false;
         for _ in 0..RESEND_S {
-            if let FanCommand::SetLevels(..) = fan.tick(&GAME, Some(70.0), Some(60.0)) {
+            if let FanCommand::SetLevels(..) = fan.tick(&GAME, Some(70.0), Some(60.0), false) {
                 sent = true;
             }
         }
@@ -207,17 +266,74 @@ mod tests {
     #[test]
     fn emergency_needs_sustained_heat_and_recovers() {
         let mut fan = FanController::default();
-        fan.tick(&GAME, Some(70.0), Some(60.0));
-        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn, "97 °C is below the limit");
-        assert_ne!(fan.tick(&GAME, Some(101.0), Some(60.0)), FanCommand::MaxOn);
-        assert_ne!(fan.tick(&GAME, Some(101.0), Some(60.0)), FanCommand::MaxOn);
-        assert_eq!(fan.tick(&GAME, Some(101.0), Some(60.0)), FanCommand::MaxOn);
+        fan.tick(&GAME, Some(70.0), Some(60.0), false);
+        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0), false), FanCommand::MaxOn, "97 °C is below the limit");
+        assert_ne!(fan.tick(&GAME, Some(101.0), Some(60.0), false), FanCommand::MaxOn);
+        assert_ne!(fan.tick(&GAME, Some(101.0), Some(60.0), false), FanCommand::MaxOn);
+        assert_eq!(fan.tick(&GAME, Some(101.0), Some(60.0), false), FanCommand::MaxOn);
         assert!(fan.in_emergency());
         let mut last = FanCommand::None;
         for _ in 0..RECOVER_SAMPLES {
-            last = fan.tick(&GAME, Some(70.0), Some(60.0));
+            last = fan.tick(&GAME, Some(70.0), Some(60.0), false);
         }
         assert_eq!(last, FanCommand::MaxOff);
-        assert!(matches!(fan.tick(&GAME, Some(70.0), Some(60.0)), FanCommand::SetLevels(..)));
+        assert!(matches!(fan.tick(&GAME, Some(70.0), Some(60.0), false), FanCommand::SetLevels(..)));
+    }
+
+    #[test]
+    fn boost_raises_the_ceiling_only_while_on() {
+        let mut fan = FanController::default();
+        for _ in 0..30 {
+            fan.tick(&GAME, Some(70.0), Some(85.0), false);
+        }
+        assert_eq!(fan.target_rpm(), 4400);
+        for _ in 0..10 {
+            fan.tick(&GAME, Some(70.0), Some(85.0), true);
+        }
+        assert_eq!(fan.target_rpm(), 5200);
+        let quiet = FanProfile { min_rpm: 1500, max_rpm: 2500, start_c: 60, full_c: 90, boost_rpm: 2500 };
+        let mut fan = FanController::default();
+        fan.tick(&quiet, Some(95.0), Some(84.0), true);
+        assert_eq!(fan.target_rpm(), 2500, "a profile without boost ignores it");
+    }
+
+    #[test]
+    fn boost_needs_sustained_heat_is_short_and_rests() {
+        let mut boost = FanBoost::default();
+        for _ in 0..(BOOST_AFTER_S - 1) {
+            assert!(!boost.tick(true));
+        }
+        assert!(boost.tick(true), "starts after {BOOST_AFTER_S} s");
+        let mut on_for = 1;
+        while boost.tick(true) {
+            on_for += 1;
+        }
+        assert_eq!(on_for, BOOST_MAX_S, "stops after {BOOST_MAX_S} s even if still hot");
+        for _ in 0..(BOOST_REST_S + BOOST_AFTER_S - 1) {
+            assert!(!boost.tick(true), "no new boost during the rest");
+        }
+        assert!(boost.tick(true), "may boost again after resting");
+    }
+
+    #[test]
+    fn boost_ends_when_the_gpu_cools() {
+        let mut boost = FanBoost::default();
+        for _ in 0..BOOST_AFTER_S {
+            boost.tick(true);
+        }
+        assert!(boost.active());
+        assert!(!boost.tick(false));
+        assert!(!boost.active());
+    }
+
+    #[test]
+    fn short_heat_does_not_boost() {
+        let mut boost = FanBoost::default();
+        for _ in 0..5 {
+            for _ in 0..(BOOST_AFTER_S - 1) {
+                assert!(!boost.tick(true));
+            }
+            assert!(!boost.tick(false));
+        }
     }
 }

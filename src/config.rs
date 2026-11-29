@@ -145,6 +145,10 @@ pub struct FanProfile {
     pub max_rpm: u32,
     pub start_c: u32,
     pub full_c: u32,
+    /// Short overheat boost: when the GPU stays above its target despite the clock limit, fans may
+    /// briefly run up to this. Equal to `max_rpm` means off.
+    #[serde(default)]
+    pub boost_rpm: u32,
 }
 
 impl FanProfile {
@@ -153,7 +157,13 @@ impl FanProfile {
         let max_rpm = round_100(self.max_rpm).clamp(min_rpm, FAN_RPM_MAX);
         let start_c = self.start_c.clamp(START_TEMP_MIN, START_TEMP_MAX);
         let full_c = self.full_c.clamp(start_c + FULL_TEMP_GAP, FULL_TEMP_MAX);
-        Self { min_rpm, max_rpm, start_c, full_c }
+        let boost_rpm = round_100(self.boost_rpm).clamp(max_rpm, FAN_RPM_MAX);
+        Self { min_rpm, max_rpm, start_c, full_c, boost_rpm }
+    }
+
+    /// The boost ceiling, or `None` when the boost is off.
+    pub fn boost(&self) -> Option<u32> {
+        (self.boost_rpm > self.max_rpm).then_some(self.boost_rpm)
     }
 }
 
@@ -192,14 +202,14 @@ fn builtin(
     bios_mode: BiosMode,
     cpu: (u32, u32),
     gpu: (bool, u32, u32),
-    fan: (u32, u32, u32, u32),
+    fan: (u32, u32, u32, u32, u32),
 ) -> Profile {
     Profile {
         id: id.into(),
         mode,
         name: name.into(),
         builtin: true,
-        fan: FanProfile { min_rpm: fan.0, max_rpm: fan.1, start_c: fan.2, full_c: fan.3 },
+        fan: FanProfile { min_rpm: fan.0, max_rpm: fan.1, start_c: fan.2, full_c: fan.3, boost_rpm: fan.4 },
         performance: PerformanceProfile {
             bios_mode,
             cpu_power_w: cpu.0,
@@ -216,13 +226,14 @@ pub fn builtin_profiles() -> Vec<Profile> {
     use BiosMode::*;
     const NO_LIMIT: u32 = GPU_CLOCK_MAX_MHZ;
     vec![
-        builtin("quiet-plugged", Mode::Quiet, "Plugged in", Cool, (20, 90), (false, 80, NO_LIMIT), (1800, 2800, 60, 90)),
-        builtin("quiet-battery", Mode::Quiet, "On battery", Cool, (12, 75), (false, 70, 900), (1500, 2500, 60, 90)),
-        builtin("balanced-plugged", Mode::Balanced, "Plugged in", Balanced, (35, 90), (false, 80, NO_LIMIT), (2000, 3500, 60, 88)),
-        builtin("balanced-battery", Mode::Balanced, "On battery", Balanced, (25, 85), (false, 75, 1200), (1800, 3000, 60, 88)),
-        builtin("game-cpu", Mode::Game, "CPU-heavy", Performance, (60, 95), (false, 85, NO_LIMIT), (2500, 4500, 62, 86)),
-        builtin("game-gpu", Mode::Game, "GPU-heavy", Performance, (35, 95), (true, 85, NO_LIMIT), (2500, 4500, 62, 86)),
-        builtin("max", Mode::Max, "Max", Performance, (65, 95), (true, 85, NO_LIMIT), (3000, 5900, 55, 82)),
+        // Fan: lowest, highest, speed up from, highest at, overheat boost (= highest means off).
+        builtin("quiet-plugged", Mode::Quiet, "Plugged in", Cool, (20, 90), (false, 80, NO_LIMIT), (1800, 2800, 60, 90, 2800)),
+        builtin("quiet-battery", Mode::Quiet, "On battery", Cool, (12, 75), (false, 70, 900), (1500, 2500, 60, 90, 2500)),
+        builtin("balanced-plugged", Mode::Balanced, "Plugged in", Balanced, (35, 90), (false, 80, NO_LIMIT), (2000, 3500, 60, 88, 3500)),
+        builtin("balanced-battery", Mode::Balanced, "On battery", Balanced, (25, 85), (false, 75, 1200), (1800, 3000, 60, 88, 3000)),
+        builtin("game-cpu", Mode::Game, "CPU-heavy", Performance, (60, 95), (false, 85, NO_LIMIT), (2500, 4500, 62, 86, 5200)),
+        builtin("game-gpu", Mode::Game, "GPU-heavy", Performance, (35, 95), (true, 85, NO_LIMIT), (2500, 4500, 62, 86, 5200)),
+        builtin("max", Mode::Max, "Max", Performance, (65, 95), (true, 85, NO_LIMIT), (3000, 5900, 55, 82, 5900)),
     ]
 }
 
@@ -363,9 +374,18 @@ impl Config {
 
     /// Clamps every value and makes sure all built-in profiles exist and `active` is valid.
     fn repaired(mut self) -> Self {
-        for default in builtin_profiles() {
+        let defaults = builtin_profiles();
+        for default in &defaults {
             if self.profile(&default.id).is_none() {
-                self.profiles.push(default);
+                self.profiles.push(default.clone());
+            }
+        }
+        // Settings saved before the overheat boost existed have none (0): take the default of the
+        // same built-in profile, or of the first built-in profile of the same mode.
+        for p in self.profiles.iter_mut().filter(|p| p.fan.boost_rpm == 0) {
+            let default = defaults.iter().find(|d| d.id == p.id).or_else(|| defaults.iter().find(|d| d.mode == p.mode));
+            if let Some(d) = default {
+                p.fan.boost_rpm = d.fan.boost_rpm;
             }
         }
         self.profiles = self.profiles.into_iter().map(Profile::sanitized).collect();
@@ -402,10 +422,14 @@ mod tests {
 
     #[test]
     fn fan_limits_are_clamped() {
-        let p = FanProfile { min_rpm: 0, max_rpm: 9000, start_c: 10, full_c: 200 }.sanitized();
-        assert_eq!(p, FanProfile { min_rpm: FAN_RPM_MIN, max_rpm: FAN_RPM_MAX, start_c: START_TEMP_MIN, full_c: FULL_TEMP_MAX });
-        let q = FanProfile { min_rpm: 4000, max_rpm: 3000, start_c: 80, full_c: 70 }.sanitized();
+        let p = FanProfile { min_rpm: 0, max_rpm: 9000, start_c: 10, full_c: 200, boost_rpm: 0 }.sanitized();
+        assert_eq!(
+            p,
+            FanProfile { min_rpm: FAN_RPM_MIN, max_rpm: FAN_RPM_MAX, start_c: START_TEMP_MIN, full_c: FULL_TEMP_MAX, boost_rpm: FAN_RPM_MAX }
+        );
+        let q = FanProfile { min_rpm: 4000, max_rpm: 3000, start_c: 80, full_c: 70, boost_rpm: 1000 }.sanitized();
         assert!(q.max_rpm >= q.min_rpm && q.full_c >= q.start_c + FULL_TEMP_GAP);
+        assert_eq!(q.boost(), None, "a boost below the ceiling means off");
     }
 
     #[test]
@@ -474,6 +498,19 @@ mod tests {
         let config = toml::from_str::<Config>(old).unwrap().repaired();
         assert_eq!(config.profiles.len(), builtin_profiles().len());
         assert_eq!(config.active, DEFAULT_PLUGGED_PROFILE);
+    }
+
+    #[test]
+    fn settings_from_before_the_boost_get_its_default() {
+        let mut config = Config::default();
+        let id = config.add_custom("game-gpu", "Cyberpunk").unwrap();
+        let text = toml::to_string_pretty(&config).unwrap();
+        let old: String = text.lines().filter(|l| !l.starts_with("boost_rpm")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(old, text, "the test must actually remove the field");
+        let repaired = toml::from_str::<Config>(&old).unwrap().repaired();
+        assert_eq!(repaired.profile("game-gpu").unwrap().fan.boost(), Some(5200));
+        assert_eq!(repaired.profile(&id).unwrap().fan.boost(), Some(5200));
+        assert_eq!(repaired.profile("quiet-battery").unwrap().fan.boost(), None);
     }
 
     #[test]

@@ -90,6 +90,7 @@ fn apply_fan_to_ui(window: &AppWindow, fan: FanProfile) {
     window.set_max_rpm(fan.max_rpm as f32);
     window.set_start_c(fan.start_c as f32);
     window.set_full_c(fan.full_c as f32);
+    window.set_boost_rpm(fan.boost_rpm as f32);
 }
 
 fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) {
@@ -139,6 +140,11 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     );
 
     match &snapshot.gpu {
+        Some(gpu) if gpu.asleep => {
+            window.set_gpu_temp("Asleep".into());
+            window.set_gpu_detail("Powered down to save energy".into());
+            window.set_gpu_detail2("Not read while asleep, so it can stay asleep".into());
+        }
         Some(gpu) => {
             window.set_gpu_temp(format!("{:.0} °C", gpu.temp_c).into());
             window.set_gpu_detail(format!("{:.0} W · {} MHz · {}% load", gpu.power_w, gpu.clock_mhz, gpu.usage_pct).into());
@@ -164,6 +170,7 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
         match (snapshot.state, snapshot.fan_target_rpm) {
             (ControlState::NoAccess, _) => "rpm · needs administrator".to_string(),
             (ControlState::Paused, _) => "rpm (CPU / GPU) · BIOS automatic".to_string(),
+            (_, Some(target)) if snapshot.fan_boost => format!("rpm (CPU / GPU) · short boost to {target}"),
             (_, Some(target)) => format!("rpm (CPU / GPU) · target {target}"),
             _ => "rpm (CPU / GPU)".to_string(),
         }
@@ -181,7 +188,8 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     window.set_status_warning(warning);
 
     History::push(&mut history.cpu, cpu.temp_c);
-    History::push(&mut history.gpu, snapshot.gpu.as_ref().map(|g| g.temp_c));
+    let awake_gpu = snapshot.gpu.as_ref().filter(|g| !g.asleep);
+    History::push(&mut history.gpu, awake_gpu.map(|g| g.temp_c));
     let (width, height) = (window.get_chart_width(), window.get_chart_height());
     window.set_cpu_path(History::path(&history.cpu, width, height).into());
     window.set_gpu_path(History::path(&history.gpu, width, height).into());
@@ -193,7 +201,11 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
             "Silent Performance · {}\nCPU {} · GPU {} · {} rpm",
             window.get_active_profile_name(),
             cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
-            snapshot.gpu.as_ref().map(|g| format!("{:.0} °C", g.temp_c)).unwrap_or_else(|| "--".into()),
+            match &snapshot.gpu {
+                Some(g) if g.asleep => "asleep".to_string(),
+                Some(g) => format!("{:.0} °C", g.temp_c),
+                None => "--".to_string(),
+            },
             rpm(snapshot.fan_rpm[0]),
         )
         .into(),
@@ -403,12 +415,13 @@ fn main() -> Result<(), slint::PlatformError> {
         let config = config.clone();
         let window_weak = window.as_weak();
         let send_config = send_config.clone();
-        move |min_rpm, max_rpm, start_c, full_c| {
+        move |min_rpm, max_rpm, start_c, full_c, boost_rpm| {
             let edited = FanProfile {
                 min_rpm: min_rpm.round() as u32,
                 max_rpm: max_rpm.round() as u32,
                 start_c: start_c.round() as u32,
                 full_c: full_c.round() as u32,
+                boost_rpm: boost_rpm.round() as u32,
             };
             let active = config.borrow().active.clone();
             config.borrow_mut().update_fan(&active, edited);
@@ -417,6 +430,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 // Pull the sliders back inside the hard limits (e.g. ceiling below minimum).
                 if sanitized.min_rpm != edited.min_rpm || sanitized.max_rpm != edited.max_rpm
                     || sanitized.start_c != edited.start_c || sanitized.full_c != edited.full_c
+                    || sanitized.boost_rpm != edited.boost_rpm
                 {
                     apply_fan_to_ui(&window, sanitized);
                 }

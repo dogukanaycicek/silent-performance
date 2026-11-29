@@ -11,6 +11,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "system-tray"] }
 toml = "1.2.3"
 windows = { version = "0.62.2", features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_System_Com",
     "Win32_System_LibraryLoader",

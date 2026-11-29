@@ -25,6 +25,8 @@ pub struct CpuReading {
 
 #[derive(Clone, Debug, Default)]
 pub struct GpuReading {
+    /// The GPU is powered down; it was not queried (that would wake it) and the values are zero.
+    pub asleep: bool,
     pub temp_c: f32,
     pub power_w: f32,
     pub clock_mhz: u32,
@@ -144,9 +146,15 @@ impl Sensors {
     }
 
     pub fn gpu(&self) -> Option<GpuReading> {
-        let device = self.nvml.as_ref()?.device_by_index(0).ok()?;
+        let nvml = self.nvml.as_ref()?;
+        // Any NVML query wakes a sleeping GPU, which costs battery; check Windows' record first.
+        if crate::gpu_power::nvidia_gpu_asleep() == Some(true) {
+            return Some(GpuReading { asleep: true, ..Default::default() });
+        }
+        let device = nvml.device_by_index(0).ok()?;
         let memory = device.memory_info().ok();
         Some(GpuReading {
+            asleep: false,
             temp_c: device.temperature(TemperatureSensor::Gpu).ok()? as f32,
             power_w: device.power_usage().map(|mw| mw as f32 / 1000.0).unwrap_or(0.0),
             clock_mhz: device.clock_info(Clock::Graphics).unwrap_or(0),

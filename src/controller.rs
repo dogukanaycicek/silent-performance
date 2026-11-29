@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 use crate::config::{BiosMode, Config, PerformanceProfile};
-use crate::fan::{FanCommand, FanController};
+use crate::fan::{FanBoost, FanCommand, FanController};
 use crate::gpu_limit::GpuLimiter;
 use crate::hp_bios::{self, HpBios};
 use crate::log;
@@ -52,6 +52,8 @@ pub struct Snapshot {
     pub gpu_clock_limit: Option<u32>,
     /// True while the temperature target is holding the GPU clock down.
     pub gpu_thermal_limited: bool,
+    /// True during a short overheat boost above the profile's fan ceiling.
+    pub fan_boost: bool,
 }
 
 /// Removes any GPU clock limit when dropped, so the GPU never stays capped after the app ends.
@@ -216,6 +218,7 @@ fn work_loop(
 ) {
     let Hardware { bios, ryzen, sensors } = *hardware;
     let mut fan = FanController::default();
+    let mut boost = FanBoost::default();
     let mut gpu_limiter = GpuLimiter::default();
     let mut applied_performance: Option<PerformanceProfile> = None;
     let mut applied_clock_limit: Option<Option<u32>> = None;
@@ -275,9 +278,13 @@ fn work_loop(
             }
         }
 
+        // A sleeping GPU is not read (that would wake it): no temperature, nothing to limit.
+        let awake_gpu = gpu.as_ref().filter(|g| !g.asleep);
+        let gpu_temp = awake_gpu.map(|g| g.temp_c);
+
         // GPU temperature target and fixed clock limit.
         let mut gpu_clock_limit = None;
-        if let (true, Some(g)) = (is_admin, gpu.as_ref()) {
+        if let (true, Some(g)) = (is_admin, awake_gpu) {
             let limit = gpu_limiter.tick(g.temp_c, performance.gpu_target_c, performance.gpu_clock_limit(), g.clock_mhz);
             if applied_clock_limit != Some(limit) {
                 if let Err(e) = sensors.set_gpu_clock_limit(limit) {
@@ -305,16 +312,35 @@ fn work_loop(
                 if guard.engaged.get() {
                     guard.release();
                     fan.reset();
+                    boost.reset();
                 }
                 ControlState::Paused
             }
             Some(b) => {
-                let command = fan.tick(&config.active_profile().fan, cpu.temp_c, gpu.as_ref().map(|g| g.temp_c));
+                let fan_profile = config.active_profile().fan;
+                // Short boost above the ceiling when the GPU stays at its target although its clock
+                // is already being lowered (only for profiles that allow one).
+                let held_hot = fan_profile.boost().is_some()
+                    && gpu_limiter.thermal_cap().is_some()
+                    && gpu_temp.is_some_and(|t| t >= performance.gpu_target_c as f32);
+                let was_boosting = boost.active();
+                let boosting = boost.tick(held_hot);
+                if boosting && !was_boosting {
+                    log::write(format!(
+                        "GPU still at {:.0} °C (target {} °C) despite the lower clock: short fan boost up to {} rpm",
+                        gpu_temp.unwrap_or_default(),
+                        performance.gpu_target_c,
+                        fan_profile.boost_rpm
+                    ));
+                } else if was_boosting && !boosting {
+                    log::write("Fan boost ended");
+                }
+                let command = fan.tick(&fan_profile, cpu.temp_c, gpu_temp, boosting);
                 let result = match command {
                     FanCommand::None => Ok(()),
                     FanCommand::SetLevels(cpu_level, gpu_level) => b.set_fan_levels(cpu_level, gpu_level),
                     FanCommand::MaxOn => {
-                        log::write(format!("Critical temperature (CPU {:?}, GPU {:?}): fans to full speed", cpu.temp_c, gpu.as_ref().map(|g| g.temp_c)));
+                        log::write(format!("Critical temperature (CPU {:?}, GPU {:?}): fans to full speed", cpu.temp_c, gpu_temp));
                         b.set_max_fan(true)
                     }
                     FanCommand::MaxOff => {
@@ -344,6 +370,7 @@ fn work_loop(
                 state,
                 gpu_clock_limit,
                 gpu_thermal_limited: was_thermal_limited,
+                fan_boost: boost.active(),
             };
         }
     }

@@ -113,6 +113,9 @@ export component AppWindow inherits Window {
     in-out property <float> max-rpm: 4500;
     in-out property <float> start-c: 62;
     in-out property <float> full-c: 86;
+    // Overheat boost ceiling; at or below the highest speed it is off.
+    in-out property <float> boost-rpm: 5200;
+    property <bool> boost-on: round(root.boost-rpm / 100) > round(root.max-rpm / 100);
 
     in-out property <int> perf-bios-mode: 1;
     in-out property <float> perf-cpu-w: 45;
@@ -126,7 +129,7 @@ export component AppWindow inherits Window {
     callback save-as-new(string);
     callback delete-profile();
     callback reset-profile();
-    callback profile-edited(float, float, float, float);
+    callback profile-edited(float, float, float, float, float);
     callback performance-edited(int, float, float, bool, float, float);
     callback fan-control-toggled(bool);
     callback start-with-windows-toggled(bool);
@@ -266,27 +269,38 @@ export component AppWindow inherits Window {
                             SettingRow {
                                 label: "Lowest speed"; minimum: 1500; maximum: 5900; value <=> root.min-rpm;
                                 value-text: round(root.min-rpm / 100) * 100 + " rpm";
-                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
                                 label: "Highest speed"; minimum: 1500; maximum: 5900; value <=> root.max-rpm;
                                 value-text: round(root.max-rpm / 100) * 100 + " rpm";
-                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
                                 label: "Speed up from"; minimum: 40; maximum: 85; value <=> root.start-c;
                                 value-text: round(root.start-c) + " °C";
-                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
                                 label: "Highest speed at"; minimum: 45; maximum: 95; value <=> root.full-c;
                                 value-text: round(root.full-c) + " °C";
-                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             Hint {
                                 text: "Fans run at " + round(root.min-rpm / 100) * 100 + " rpm up to " + round(root.start-c)
                                     + " °C, then speed up gradually and reach " + round(root.max-rpm / 100) * 100 + " rpm at "
                                     + round(root.full-c) + " °C. The hotter of CPU and GPU decides. These set fan speed only, not temperature limits.";
+                            }
+                            SettingRow {
+                                label: "Overheat boost"; minimum: 1500; maximum: 5900; value <=> root.boost-rpm;
+                                value-text: root.boost-on ? round(root.boost-rpm / 100) * 100 + " rpm" : "Off";
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
+                            }
+                            Hint {
+                                text: root.boost-on
+                                    ? "If the GPU stays at its temperature target for 10 seconds although its clock is already lowered, fans may go up to "
+                                        + round(root.boost-rpm / 100) * 100 + " rpm for at most 45 seconds, then not again for 2 minutes."
+                                    : "Off: fans never go above the highest speed, except the safety below. Slide above the highest speed to allow a short boost.";
                             }
                             Hint { text: "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed."; }
                         }
