@@ -1,0 +1,222 @@
+//! Fan curve logic. Pure state machine, called once per second; the controller turns its
+//! commands into BIOS calls. Kept free of I/O so it can be unit tested.
+
+use crate::config::FanProfile;
+use crate::hp_bios::{MAX_FAN_LEVEL, MIN_FAN_LEVEL};
+
+/// How strongly a new temperature reading moves the smoothed value (0..1). Ryzen temperature
+/// jumps for a second or two at light load; smoothing keeps the fans from reacting to it.
+const SMOOTHING: f32 = 0.35;
+const RAMP_UP_RPM_PER_S: f32 = 300.0;
+const RAMP_DOWN_RPM_PER_S: f32 = 100.0;
+/// The target must stay lower for this long before the fans start slowing down.
+const DOWN_HOLD_S: u32 = 8;
+/// The BIOS drops a manual level after about 120 s, so it is repeated well before that.
+const RESEND_S: u32 = 40;
+
+const EMERGENCY_CPU_C: f32 = 95.0;
+const EMERGENCY_GPU_C: f32 = 86.0;
+const EMERGENCY_SAMPLES: u32 = 3;
+const RECOVER_CPU_C: f32 = 88.0;
+const RECOVER_GPU_C: f32 = 80.0;
+const RECOVER_SAMPLES: u32 = 10;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FanCommand {
+    None,
+    SetLevels(u8, u8),
+    MaxOn,
+    MaxOff,
+}
+
+#[derive(Debug, Default)]
+pub struct FanController {
+    smoothed_c: Option<f32>,
+    current_rpm: f32,
+    lower_for_s: u32,
+    last_level: Option<u8>,
+    since_send_s: u32,
+    emergency: bool,
+    hot_samples: u32,
+    cool_samples: u32,
+}
+
+/// Target rpm for a temperature on the profile's curve, rounded to 100 rpm.
+pub fn curve_rpm(profile: &FanProfile, temp_c: f32) -> u32 {
+    let (start, full) = (profile.start_c as f32, profile.full_c as f32);
+    let ratio = ((temp_c - start) / (full - start)).clamp(0.0, 1.0);
+    let rpm = profile.min_rpm as f32 + ratio * (profile.max_rpm - profile.min_rpm) as f32;
+    ((rpm / 100.0).round() as u32) * 100
+}
+
+impl FanController {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn in_emergency(&self) -> bool {
+        self.emergency
+    }
+
+    /// Fan speed the controller is currently aiming for (rpm).
+    pub fn target_rpm(&self) -> u32 {
+        if self.emergency { (MAX_FAN_LEVEL as u32) * 100 } else { self.current_rpm as u32 }
+    }
+
+    pub fn tick(&mut self, profile: &FanProfile, cpu_c: Option<f32>, gpu_c: Option<f32>) -> FanCommand {
+        let cpu = cpu_c.unwrap_or(0.0);
+        let gpu = gpu_c.unwrap_or(0.0);
+
+        // Safety first: sustained critical temperatures switch the fans to full speed.
+        if cpu >= EMERGENCY_CPU_C || gpu >= EMERGENCY_GPU_C {
+            self.hot_samples += 1;
+        } else {
+            self.hot_samples = 0;
+        }
+        if cpu < RECOVER_CPU_C && gpu < RECOVER_GPU_C {
+            self.cool_samples += 1;
+        } else {
+            self.cool_samples = 0;
+        }
+        if !self.emergency && self.hot_samples >= EMERGENCY_SAMPLES {
+            self.emergency = true;
+            self.since_send_s = 0;
+            return FanCommand::MaxOn;
+        }
+        if self.emergency {
+            if self.cool_samples >= RECOVER_SAMPLES {
+                self.emergency = false;
+                self.last_level = None;
+                return FanCommand::MaxOff;
+            }
+            self.since_send_s += 1;
+            if self.since_send_s >= RESEND_S {
+                self.since_send_s = 0;
+                return FanCommand::MaxOn;
+            }
+            return FanCommand::None;
+        }
+
+        // Without any temperature reading, run at the profile's ceiling.
+        let hottest = match (cpu_c, gpu_c) {
+            (None, None) => None,
+            _ => Some(cpu.max(gpu)),
+        };
+        let target = match hottest {
+            Some(t) => {
+                let smoothed = match self.smoothed_c {
+                    Some(s) => s + SMOOTHING * (t - s),
+                    None => t,
+                };
+                self.smoothed_c = Some(smoothed);
+                curve_rpm(profile, smoothed) as f32
+            }
+            None => profile.max_rpm as f32,
+        };
+
+        if self.last_level.is_none() && self.current_rpm == 0.0 {
+            self.current_rpm = target;
+        } else if target > self.current_rpm {
+            self.current_rpm = (self.current_rpm + RAMP_UP_RPM_PER_S).min(target);
+            self.lower_for_s = 0;
+        } else if target < self.current_rpm {
+            self.lower_for_s += 1;
+            if self.lower_for_s >= DOWN_HOLD_S {
+                self.current_rpm = (self.current_rpm - RAMP_DOWN_RPM_PER_S).max(target);
+            }
+        } else {
+            self.lower_for_s = 0;
+        }
+
+        let level = ((self.current_rpm / 100.0).round() as u8).clamp(MIN_FAN_LEVEL, MAX_FAN_LEVEL);
+        self.since_send_s += 1;
+        if self.last_level != Some(level) || self.since_send_s >= RESEND_S {
+            self.last_level = Some(level);
+            self.since_send_s = 0;
+            return FanCommand::SetLevels(level, level);
+        }
+        FanCommand::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GAME: FanProfile = FanProfile { min_rpm: 2500, max_rpm: 4500, start_c: 62, full_c: 86 };
+
+    #[test]
+    fn curve_is_flat_outside_and_linear_inside() {
+        assert_eq!(curve_rpm(&GAME, 40.0), 2500);
+        assert_eq!(curve_rpm(&GAME, 74.0), 3500);
+        assert_eq!(curve_rpm(&GAME, 99.0), 4500);
+    }
+
+    #[test]
+    fn first_tick_sends_the_curve_value() {
+        let mut fan = FanController::default();
+        assert_eq!(fan.tick(&GAME, Some(74.0), Some(60.0)), FanCommand::SetLevels(35, 35));
+    }
+
+    #[test]
+    fn never_sends_level_zero() {
+        let quiet = FanProfile { min_rpm: 1500, max_rpm: 2000, start_c: 60, full_c: 80 };
+        let mut fan = FanController::default();
+        match fan.tick(&quiet, Some(30.0), Some(30.0)) {
+            FanCommand::SetLevels(a, b) => assert!(a >= MIN_FAN_LEVEL && b >= MIN_FAN_LEVEL),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn short_spike_does_not_reach_full_speed() {
+        let mut fan = FanController::default();
+        fan.tick(&GAME, Some(60.0), Some(55.0));
+        fan.tick(&GAME, Some(92.0), Some(55.0));
+        assert!(fan.target_rpm() < 3400, "target {} after one spike", fan.target_rpm());
+    }
+
+    #[test]
+    fn slows_down_only_after_hold_time() {
+        let mut fan = FanController::default();
+        for _ in 0..30 {
+            fan.tick(&GAME, Some(86.0), Some(70.0));
+        }
+        let high = fan.target_rpm();
+        for _ in 0..(DOWN_HOLD_S - 1) {
+            fan.tick(&GAME, Some(50.0), Some(50.0));
+        }
+        assert_eq!(fan.target_rpm(), high);
+        fan.tick(&GAME, Some(50.0), Some(50.0));
+        assert!(fan.target_rpm() < high);
+    }
+
+    #[test]
+    fn repeats_level_before_bios_timeout() {
+        let mut fan = FanController::default();
+        fan.tick(&GAME, Some(70.0), Some(60.0));
+        let mut sent = false;
+        for _ in 0..RESEND_S {
+            if let FanCommand::SetLevels(..) = fan.tick(&GAME, Some(70.0), Some(60.0)) {
+                sent = true;
+            }
+        }
+        assert!(sent);
+    }
+
+    #[test]
+    fn emergency_needs_sustained_heat_and_recovers() {
+        let mut fan = FanController::default();
+        fan.tick(&GAME, Some(70.0), Some(60.0));
+        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn);
+        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn);
+        assert_eq!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn);
+        assert!(fan.in_emergency());
+        let mut last = FanCommand::None;
+        for _ in 0..RECOVER_SAMPLES {
+            last = fan.tick(&GAME, Some(70.0), Some(60.0));
+        }
+        assert_eq!(last, FanCommand::MaxOff);
+        assert!(matches!(fan.tick(&GAME, Some(70.0), Some(60.0)), FanCommand::SetLevels(..)));
+    }
+}

@@ -1,0 +1,32 @@
+//! Minimal append-only log at `%LOCALAPPDATA%\SilentPerformance\app.log` (trimmed at 512 KB).
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::PathBuf;
+
+use windows::Win32::System::SystemInformation::GetLocalTime;
+
+const MAX_BYTES: u64 = 512 * 1024;
+
+fn path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("SilentPerformance").join("app.log"))
+}
+
+pub fn write(message: impl AsRef<str>) {
+    let Some(path) = path() else { return };
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if fs::metadata(&path).map(|m| m.len() > MAX_BYTES).unwrap_or(false) {
+        let _ = fs::remove_file(&path);
+    }
+    let t = unsafe { GetLocalTime() };
+    let line = format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02} {}\n",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+        message.as_ref()
+    );
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
