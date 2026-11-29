@@ -2,10 +2,8 @@
 //! COM, PDH and NVML objects live only on this thread. The UI reads the latest [`Snapshot`]
 //! and sends [`Command`]s.
 //!
-//! Safety: the BIOS keeps a manual fan level for only about two minutes unless it is renewed,
-//! then returns to automatic control. There is no known command that returns to automatic
-//! right away, so leaving (shutdown, pausing or a panic) sets one moderate level and stops
-//! renewing it; the BIOS takes over within about two minutes. A killed process ends the same way.
+//! Safety: leaving (shutdown, pausing or a panic) hands the fans back to BIOS automatic control
+//! right away. If the process is killed or crashes, the watchdog process does the same.
 
 use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -17,7 +15,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninit
 
 use crate::config::Config;
 use crate::fan::{FanCommand, FanController};
-use crate::hp_bios::{self, HpBios};
+use crate::hp_bios::HpBios;
 use crate::log;
 use crate::sensors::{CpuReading, GpuReading, MemoryReading, Sensors};
 
@@ -30,8 +28,6 @@ pub enum ControlState {
     Active,
     /// Critical temperature: fans at full speed.
     Emergency,
-    /// Fans released; the BIOS takes over within about two minutes.
-    Releasing,
     /// The user handed the fans back to the BIOS.
     Paused,
     /// Not running as administrator: monitoring only.
@@ -55,18 +51,10 @@ pub enum Command {
     Shutdown,
 }
 
-/// Seconds after the last manual level until the BIOS is back in control (measured: about 131 s).
-const BIOS_TAKEOVER_S: u64 = 135;
-/// Level range used when letting go, so the fans neither roar nor starve while the BIOS takes over.
-const RELEASE_LEVEL_MIN: u8 = 25;
-const RELEASE_LEVEL_MAX: u8 = 45;
-
-/// Lets go of the fans when dropped (also during a panic), if the worker had taken them over.
+/// Hands the fans back to the BIOS when dropped (also during a panic), if the worker had taken them over.
 struct FanGuard<'a> {
     bios: Option<&'a HpBios>,
     engaged: Cell<bool>,
-    last_level: Cell<u8>,
-    full_speed: Cell<bool>,
 }
 
 impl FanGuard<'_> {
@@ -75,16 +63,9 @@ impl FanGuard<'_> {
             return;
         }
         let Some(bios) = self.bios else { return };
-        // Hot enough for full speed: keep cooling hard until the BIOS takes over.
-        let level = if self.full_speed.replace(false) {
-            let _ = bios.set_max_fan(false);
-            hp_bios::MAX_FAN_LEVEL
-        } else {
-            self.last_level.get().clamp(RELEASE_LEVEL_MIN, RELEASE_LEVEL_MAX)
-        };
-        match bios.set_fan_levels(level, level) {
-            Ok(()) => log::write(format!("Fans released at {} rpm; BIOS takes over within about 2 minutes", level as u32 * 100)),
-            Err(e) => log::write(format!("Could not set the release fan level: {e}")),
+        match bios.restore_automatic() {
+            Ok(()) => log::write("Fans returned to BIOS automatic control"),
+            Err(e) => log::write(format!("Could not return fans to BIOS automatic control: {e}")),
         }
     }
 }
@@ -121,12 +102,7 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
     };
     let sensors = Sensors::open();
     {
-        let guard = FanGuard {
-            bios: bios.as_ref(),
-            engaged: Cell::new(false),
-            last_level: Cell::new(RELEASE_LEVEL_MIN),
-            full_speed: Cell::new(false),
-        };
+        let guard = FanGuard { bios: bios.as_ref(), engaged: Cell::new(false) };
         work_loop(&mut config, is_admin, bios.as_ref(), &sensors, &guard, &shared, &commands);
         // `guard` drops here (also during a panic) and restores automatic fans if needed.
     }
@@ -145,7 +121,6 @@ fn work_loop(
     commands: &Receiver<Command>,
 ) {
     let mut fan = FanController::default();
-    let mut released_at: Option<Instant> = None;
     let mut next_tick = Instant::now();
     loop {
         // Wait for the next tick while handling commands as they arrive.
@@ -180,30 +155,20 @@ fn work_loop(
                 if guard.engaged.get() {
                     guard.release();
                     fan.reset();
-                    released_at = Some(Instant::now());
                 }
-                match released_at {
-                    Some(t) if t.elapsed().as_secs() < BIOS_TAKEOVER_S => ControlState::Releasing,
-                    _ => ControlState::Paused,
-                }
+                ControlState::Paused
             }
             Some(b) => {
-                released_at = None;
                 let command = fan.tick(&config.active_profile(), cpu.temp_c, gpu.as_ref().map(|g| g.temp_c));
                 let result = match command {
                     FanCommand::None => Ok(()),
-                    FanCommand::SetLevels(cpu_level, gpu_level) => {
-                        guard.last_level.set(cpu_level);
-                        b.set_fan_levels(cpu_level, gpu_level)
-                    }
+                    FanCommand::SetLevels(cpu_level, gpu_level) => b.set_fan_levels(cpu_level, gpu_level),
                     FanCommand::MaxOn => {
                         log::write(format!("Critical temperature (CPU {:?}, GPU {:?}): fans to full speed", cpu.temp_c, gpu.as_ref().map(|g| g.temp_c)));
-                        guard.full_speed.set(true);
                         b.set_max_fan(true)
                     }
                     FanCommand::MaxOff => {
                         log::write("Temperatures back to normal: leaving full speed");
-                        guard.full_speed.set(false);
                         b.set_max_fan(false)
                     }
                 };

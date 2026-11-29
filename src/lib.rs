@@ -9,3 +9,4 @@ pub mod hp_bios;
 pub mod icon;
 pub mod log;
 pub mod sensors;
+pub mod watchdog;

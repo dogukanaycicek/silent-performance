@@ -183,6 +183,18 @@ impl HpBios {
     pub fn set_max_fan(&self, on: bool) -> Result<()> {
         self.call_checked(CMD_MAX_FAN_SET, &[on as u8, 0, 0, 0], 0).map(|_| ())
     }
+
+    /// Level 0xFF clears any manual fan level and the BIOS takes the fans back at once
+    /// (verified on board 88D1: settled within about 3 s). Same call as OmenMon's "Auto".
+    pub fn clear_fan_levels(&self) -> Result<()> {
+        self.call_checked(CMD_FAN_LEVEL_SET, &[0xFF, 0xFF, 0, 0], 0).map(|_| ())
+    }
+
+    /// Hands the fans back to BIOS automatic control right away: full speed off, levels cleared.
+    pub fn restore_automatic(&self) -> Result<()> {
+        self.set_max_fan(false)?;
+        self.clear_fan_levels()
+    }
 }
 
 unsafe fn put(object: &IWbemClassObject, name: PCWSTR, mut value: VARIANT) -> Result<()> {

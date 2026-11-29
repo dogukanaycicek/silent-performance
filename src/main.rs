@@ -17,7 +17,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use silent_performance::config::{Config, FanProfile, ProfileId};
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
-use silent_performance::{icon, log};
+use silent_performance::{icon, log, watchdog};
 
 slint::include_modules!();
 
@@ -62,7 +62,6 @@ fn status_text(state: ControlState) -> (&'static str, bool) {
         ControlState::Starting => ("Starting…", false),
         ControlState::Active => ("Fan control on", false),
         ControlState::Emergency => ("Full speed: critical temperature", true),
-        ControlState::Releasing => ("Handing fans to BIOS (up to 2 min)", false),
         ControlState::Paused => ("BIOS automatic fans", false),
         ControlState::NoAccess => ("Monitoring only", true),
         ControlState::Unavailable => ("HP BIOS interface not found", true),
@@ -108,7 +107,6 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     window.set_fan_detail(
         match (snapshot.state, snapshot.fan_target_rpm) {
             (ControlState::NoAccess, _) => "rpm · needs administrator".to_string(),
-            (ControlState::Releasing, _) => "rpm (CPU / GPU) · BIOS takes over soon".to_string(),
             (ControlState::Paused, _) => "rpm (CPU / GPU) · BIOS automatic".to_string(),
             (_, Some(target)) => format!("rpm (CPU / GPU) · target {target}"),
             _ => "rpm (CPU / GPU)".to_string(),
@@ -177,6 +175,14 @@ fn restart_as_admin() -> bool {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(watchdog::ARG) {
+        if let Some(pid) = args.get(2).and_then(|p| p.parse().ok()) {
+            watchdog::run(pid);
+        }
+        return Ok(());
+    }
+
     // The software renderer keeps memory low; this UI does not need a GPU renderer.
     slint::BackendSelector::new().renderer_name("software".into()).select()?;
 
@@ -189,6 +195,15 @@ fn main() -> Result<(), slint::PlatformError> {
     let is_admin = unsafe { IsUserAnAdmin().as_bool() };
     let config = Rc::new(RefCell::new(Config::load()));
     log::write(format!("Started (administrator: {is_admin})"));
+
+    // The watchdog restores automatic fans even if this process crashes or is killed.
+    let start_watchdog = move || -> Option<std::process::Child> {
+        if !is_admin {
+            return None;
+        }
+        watchdog::spawn().map_err(|e| log::write(format!("Could not start the watchdog: {e}"))).ok()
+    };
+    let watchdog_child = Rc::new(RefCell::new(start_watchdog()));
 
     let shared = Arc::new(Mutex::new(Snapshot::default()));
     let (commands, worker) = controller::spawn(config.borrow().clone(), is_admin, shared.clone());
@@ -320,6 +335,14 @@ fn main() -> Result<(), slint::PlatformError> {
             if dirty.replace(false) {
                 if let Err(e) = config.borrow().save() {
                     log::write(format!("Could not save settings: {e}"));
+                }
+            }
+            // Restart the watchdog if something ended it.
+            let mut child = watchdog_child.borrow_mut();
+            if let Some(running) = child.as_mut() {
+                if !matches!(running.try_wait(), Ok(None)) {
+                    log::write("Watchdog ended unexpectedly; restarting it");
+                    *child = start_watchdog();
                 }
             }
         }

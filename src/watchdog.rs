@@ -1,0 +1,43 @@
+//! Watchdog: a second copy of the app started as `--watchdog <pid>`. It sleeps until the main
+//! process ends for any reason (normal exit, crash, or being killed) and then hands the fans back
+//! to BIOS automatic control. Waiting on a process handle costs no CPU time.
+
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command};
+
+use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::{CREATE_NO_WINDOW, INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+
+use crate::hp_bios::HpBios;
+use crate::log;
+
+pub const ARG: &str = "--watchdog";
+
+/// Starts the watchdog for the current process.
+pub fn spawn() -> std::io::Result<Child> {
+    Command::new(std::env::current_exe()?)
+        .arg(ARG)
+        .arg(std::process::id().to_string())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+}
+
+/// Watchdog entry point: waits for `parent_pid` to exit, then restores automatic fans.
+pub fn run(parent_pid: u32) {
+    unsafe {
+        let Ok(parent) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) else {
+            log::write(format!("Watchdog: could not watch process {parent_pid}"));
+            return;
+        };
+        WaitForSingleObject(parent, INFINITE);
+        let _ = CloseHandle(parent);
+
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        match HpBios::connect().and_then(|bios| bios.restore_automatic()) {
+            Ok(()) => log::write("Watchdog: app ended, fans on BIOS automatic control"),
+            Err(e) => log::write(format!("Watchdog: could not restore automatic fans: {e}")),
+        }
+        CoUninitialize();
+    }
+}
