@@ -1,0 +1,11 @@
+//! Core of Silent Performance: hardware access, sensors, fan logic and settings.
+//! The binary (`main.rs`) only adds the window and tray, so these modules can be unit tested
+//! without the administrator manifest the app carries.
+
+pub mod config;
+pub mod controller;
+pub mod fan;
+pub mod hp_bios;
+pub mod icon;
+pub mod log;
+pub mod sensors;

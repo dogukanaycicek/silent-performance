@@ -25,6 +25,16 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
+[lib]
+path = "src/lib.rs"
+
+# The app embeds a requireAdministrator manifest (see build.rs); a test harness built from it
+# could not start without a UAC prompt, so all tests live in the library.
+[[bin]]
+name = "silent-performance"
+path = "src/main.rs"
+test = false
+
 [build-dependencies]
 slint-build = "1.19.1"
 

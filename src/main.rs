@@ -1,13 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod config;
-mod controller;
-mod fan;
-mod hp_bios;
-mod icon;
-mod log;
-mod sensors;
-
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -23,8 +15,9 @@ use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use config::{Config, FanProfile, ProfileId};
-use controller::{Command, ControlState, Snapshot};
+use silent_performance::config::{Config, FanProfile, ProfileId};
+use silent_performance::controller::{self, Command, ControlState, Snapshot};
+use silent_performance::{icon, log};
 
 slint::include_modules!();
 
