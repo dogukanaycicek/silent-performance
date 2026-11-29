@@ -13,6 +13,102 @@ pub const START_TEMP_MAX: u32 = 85;
 pub const FULL_TEMP_MAX: u32 = 95;
 const FULL_TEMP_GAP: u32 = 5;
 
+/// CPU power limit range in watts. 65 W is HP's own setting for this laptop.
+pub const CPU_POWER_MIN_W: u32 = 10;
+pub const CPU_POWER_MAX_W: u32 = 65;
+/// CPU temperature limit range. 105 °C is AMD's maximum (Tjmax); HP ships 95 °C.
+pub const CPU_TEMP_MIN_C: u32 = 70;
+pub const CPU_TEMP_MAX_C: u32 = 105;
+/// GPU temperature target range. The BIOS slows the GPU down hard at 87 °C.
+pub const GPU_TARGET_MIN_C: u32 = 70;
+pub const GPU_TARGET_MAX_C: u32 = 85;
+/// GPU clock limit range in MHz; the top value means "no limit".
+pub const GPU_CLOCK_MIN_MHZ: u32 = 900;
+pub const GPU_CLOCK_MAX_MHZ: u32 = 2100;
+
+/// HP BIOS thermal mode (the same modes OMEN Gaming Hub switches).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BiosMode {
+    #[default]
+    Balanced,
+    Performance,
+    Cool,
+}
+
+impl BiosMode {
+    pub fn index(self) -> i32 {
+        match self {
+            BiosMode::Balanced => 0,
+            BiosMode::Performance => 1,
+            BiosMode::Cool => 2,
+        }
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => BiosMode::Performance,
+            2 => BiosMode::Cool,
+            _ => BiosMode::Balanced,
+        }
+    }
+}
+
+/// Performance settings of a profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PerformanceProfile {
+    pub bios_mode: BiosMode,
+    /// CPU power limit (sustained, short and medium term all set to this), watts.
+    pub cpu_power_w: u32,
+    /// CPU temperature limit, °C.
+    pub cpu_temp_c: u32,
+    /// GPU Dynamic Boost: up to 100 W instead of 80 W.
+    pub gpu_boost: bool,
+    /// The app lowers the GPU clock step by step to keep the GPU at or below this, °C.
+    pub gpu_target_c: u32,
+    /// Fixed GPU clock limit, MHz. `GPU_CLOCK_MAX_MHZ` means no limit.
+    pub gpu_clock_limit_mhz: u32,
+}
+
+impl PerformanceProfile {
+    pub fn sanitized(self) -> Self {
+        Self {
+            bios_mode: self.bios_mode,
+            cpu_power_w: self.cpu_power_w.clamp(CPU_POWER_MIN_W, CPU_POWER_MAX_W),
+            cpu_temp_c: self.cpu_temp_c.clamp(CPU_TEMP_MIN_C, CPU_TEMP_MAX_C),
+            gpu_boost: self.gpu_boost,
+            gpu_target_c: self.gpu_target_c.clamp(GPU_TARGET_MIN_C, GPU_TARGET_MAX_C),
+            gpu_clock_limit_mhz: (self.gpu_clock_limit_mhz + 25) / 50 * 50,
+        }
+        .clamp_clock()
+    }
+
+    fn clamp_clock(mut self) -> Self {
+        self.gpu_clock_limit_mhz = self.gpu_clock_limit_mhz.clamp(GPU_CLOCK_MIN_MHZ, GPU_CLOCK_MAX_MHZ);
+        self
+    }
+
+    /// The fixed clock limit, or `None` when set to "no limit".
+    pub fn gpu_clock_limit(&self) -> Option<u32> {
+        (self.gpu_clock_limit_mhz < GPU_CLOCK_MAX_MHZ).then_some(self.gpu_clock_limit_mhz)
+    }
+
+    pub fn defaults(id: ProfileId) -> Self {
+        let base = Self {
+            bios_mode: BiosMode::Performance,
+            cpu_power_w: 45,
+            cpu_temp_c: 95,
+            gpu_boost: true,
+            gpu_target_c: 85,
+            gpu_clock_limit_mhz: GPU_CLOCK_MAX_MHZ,
+        };
+        match id {
+            ProfileId::Quiet => Self { bios_mode: BiosMode::Balanced, cpu_power_w: 25, gpu_boost: false, gpu_target_c: 80, ..base },
+            ProfileId::Game => base,
+            ProfileId::Max => Self { cpu_power_w: CPU_POWER_MAX_W, ..base },
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProfileId {
     #[default]
@@ -82,6 +178,9 @@ pub struct Config {
     pub quiet: FanProfile,
     pub game: FanProfile,
     pub max: FanProfile,
+    pub quiet_performance: PerformanceProfile,
+    pub game_performance: PerformanceProfile,
+    pub max_performance: PerformanceProfile,
 }
 
 impl Default for Config {
@@ -93,6 +192,9 @@ impl Default for Config {
             quiet: FanProfile::defaults(ProfileId::Quiet),
             game: FanProfile::defaults(ProfileId::Game),
             max: FanProfile::defaults(ProfileId::Max),
+            quiet_performance: PerformanceProfile::defaults(ProfileId::Quiet),
+            game_performance: PerformanceProfile::defaults(ProfileId::Game),
+            max_performance: PerformanceProfile::defaults(ProfileId::Max),
         }
     }
 }
@@ -119,6 +221,27 @@ impl Config {
         self.profile(self.active)
     }
 
+    pub fn performance(&self, id: ProfileId) -> PerformanceProfile {
+        match id {
+            ProfileId::Quiet => self.quiet_performance,
+            ProfileId::Game => self.game_performance,
+            ProfileId::Max => self.max_performance,
+        }
+    }
+
+    pub fn set_performance(&mut self, id: ProfileId, performance: PerformanceProfile) {
+        let performance = performance.sanitized();
+        match id {
+            ProfileId::Quiet => self.quiet_performance = performance,
+            ProfileId::Game => self.game_performance = performance,
+            ProfileId::Max => self.max_performance = performance,
+        }
+    }
+
+    pub fn active_performance(&self) -> PerformanceProfile {
+        self.performance(self.active)
+    }
+
     fn path() -> Option<PathBuf> {
         std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("SilentPerformance").join("config.toml"))
     }
@@ -130,6 +253,7 @@ impl Config {
             .unwrap_or_default();
         for id in ProfileId::ALL {
             config.set_profile(id, config.profile(id));
+            config.set_performance(id, config.performance(id));
         }
         config
     }
@@ -159,6 +283,31 @@ mod tests {
         let p = FanProfile { min_rpm: 4000, max_rpm: 3000, start_c: 80, full_c: 70 }.sanitized();
         assert!(p.max_rpm >= p.min_rpm);
         assert!(p.full_c >= p.start_c + FULL_TEMP_GAP);
+    }
+
+    #[test]
+    fn performance_limits_are_clamped() {
+        let p = PerformanceProfile {
+            bios_mode: BiosMode::Cool,
+            cpu_power_w: 500,
+            cpu_temp_c: 150,
+            gpu_boost: true,
+            gpu_target_c: 99,
+            gpu_clock_limit_mhz: 123,
+        }
+        .sanitized();
+        assert_eq!(p.cpu_power_w, CPU_POWER_MAX_W);
+        assert_eq!(p.cpu_temp_c, CPU_TEMP_MAX_C);
+        assert_eq!(p.gpu_target_c, GPU_TARGET_MAX_C);
+        assert_eq!(p.gpu_clock_limit_mhz, GPU_CLOCK_MIN_MHZ);
+        assert_eq!(PerformanceProfile::defaults(ProfileId::Game).gpu_clock_limit(), None);
+    }
+
+    #[test]
+    fn old_config_without_performance_gets_defaults() {
+        let old = "active = \"Game\"\nfan_control = true\n[quiet]\nmin_rpm = 2000\nmax_rpm = 3000\nstart_c = 60\nfull_c = 88\n";
+        let config: Config = toml::from_str(old).unwrap();
+        assert_eq!(config.game_performance, PerformanceProfile::defaults(ProfileId::Game));
     }
 
     #[test]

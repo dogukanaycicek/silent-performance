@@ -5,6 +5,7 @@
 
 use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use nvml_wrapper::enums::device::GpuLockedClocksSetting;
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
@@ -153,6 +154,19 @@ impl Sensors {
             vram_used_mb: memory.as_ref().map(|m| m.used / (1024 * 1024)).unwrap_or(0),
             vram_total_mb: memory.as_ref().map(|m| m.total / (1024 * 1024)).unwrap_or(0),
         })
+    }
+
+    /// Limits the GPU core clock (`Some(MHz)`) or removes the limit (`None`). Needs administrator
+    /// rights. The limit stays until removed or the driver restarts, so callers must clean up.
+    pub fn set_gpu_clock_limit(&self, limit_mhz: Option<u32>) -> Result<(), String> {
+        let nvml = self.nvml.as_ref().ok_or("NVIDIA driver not available")?;
+        let mut device = nvml.device_by_index(0).map_err(|e| e.to_string())?;
+        match limit_mhz {
+            // 210 MHz is the idle clock; the same range `nvidia-smi -lgc 210,<max>` accepted on this GPU.
+            Some(max) => device.set_gpu_locked_clocks(GpuLockedClocksSetting::Numeric { min_clock_mhz: 210, max_clock_mhz: max }),
+            None => device.reset_gpu_locked_clocks(),
+        }
+        .map_err(|e| e.to_string())
     }
 
     pub fn memory(&self) -> MemoryReading {

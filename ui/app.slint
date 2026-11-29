@@ -1,4 +1,4 @@
-import { Button, Slider, Switch, Palette } from "std-widgets.slint";
+import { Button, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
 
 component Card inherits Rectangle {
     in property <string> title;
@@ -19,6 +19,20 @@ component Card inherits Rectangle {
     }
 }
 
+component Panel inherits Rectangle {
+    border-radius: 10px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+}
+
+component Hint inherits Text {
+    font-size: 11px;
+    wrap: word-wrap;
+    color: Palette.foreground;
+    opacity: 0.75;
+}
+
 component SettingRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value-text;
@@ -27,7 +41,7 @@ component SettingRow inherits HorizontalLayout {
     in-out property <float> value;
     callback edited(float);
     spacing: 8px;
-    Text { text: root.label; width: 120px; vertical-alignment: center; color: Palette.foreground; }
+    Text { text: root.label; width: 130px; vertical-alignment: center; color: Palette.foreground; }
     Slider {
         minimum: root.minimum;
         maximum: root.maximum;
@@ -40,9 +54,9 @@ component SettingRow inherits HorizontalLayout {
 export component AppWindow inherits Window {
     title: "Silent Performance";
     icon: root.app-icon;
-    preferred-width: 460px;
-    preferred-height: 720px;
-    min-width: 420px;
+    preferred-width: 480px;
+    preferred-height: 640px;
+    min-width: 440px;
     background: Palette.background;
 
     in property <image> app-icon;
@@ -70,19 +84,32 @@ export component AppWindow inherits Window {
     property <int> hover-seconds-ago: 119 - root.hover-slot;
     property <int> hover-cpu-index: root.cpu-values.length - 1 - root.hover-seconds-ago;
     property <int> hover-gpu-index: root.gpu-values.length - 1 - root.hover-seconds-ago;
+
     in-out property <bool> fan-control: true;
     in-out property <bool> start-with-windows: true;
-    callback start-with-windows-toggled(bool);
     in-out property <int> active-profile: 1;
     in-out property <float> min-rpm: 2500;
     in-out property <float> max-rpm: 4500;
     in-out property <float> start-c: 62;
     in-out property <float> full-c: 86;
 
+    in-out property <int> perf-bios-mode: 1;
+    in-out property <float> perf-cpu-w: 45;
+    in-out property <float> perf-cpu-c: 95;
+    in-out property <bool> perf-gpu-boost: true;
+    in-out property <float> perf-gpu-target: 85;
+    in-out property <float> perf-gpu-clock: 2100;
+
     callback profile-selected(int);
     callback profile-edited(float, float, float, float);
+    callback performance-edited(int, float, float, bool, float, float);
     callback fan-control-toggled(bool);
+    callback start-with-windows-toggled(bool);
     callback restart-as-admin();
+
+    function send-performance() {
+        root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock);
+    }
 
     VerticalLayout {
         padding: 16px;
@@ -103,7 +130,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Text { text: "Fan control needs administrator rights."; wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; }
+                Text { text: "Fan and power control need administrator rights."; wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; }
                 Button { text: "Restart as administrator"; clicked => { root.restart-as-admin(); } }
             }
         }
@@ -115,105 +142,175 @@ export component AppWindow inherits Window {
             Button { text: "Max"; primary: root.active-profile == 2; clicked => { root.profile-selected(2); } }
         }
 
-        // Equal stretch and preferred width; card texts elide, so text length cannot force a wider card.
-        HorizontalLayout {
-            spacing: 8px;
-            Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-temp; detail: root.cpu-detail; detail2: root.cpu-detail2; }
-            Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "GPU"; value: root.gpu-temp; detail: root.gpu-detail; detail2: root.gpu-detail2; }
-        }
-        HorizontalLayout {
-            spacing: 8px;
-            Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Fans"; value: root.fan-main; detail: root.fan-detail; }
-            Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Memory"; value: root.memory-main; detail: root.memory-detail; }
-        }
-
-        Rectangle {
-            height: 110px;
-            border-radius: 10px;
-            background: Palette.alternate-background;
-            border-width: 1px;
-            border-color: Palette.border;
-            Text {
-                x: 10px; y: 6px; font-size: 11px; color: Palette.foreground;
-                opacity: chart-hover.has-hover ? 1.0 : 0.7;
-                text: !chart-hover.has-hover ? "Temperature, last 2 minutes (30–100 °C)"
-                    : (root.hover-seconds-ago == 0 ? "Now" : root.hover-seconds-ago + " s ago")
-                        + ":  CPU " + (root.hover-cpu-index >= 0 ? round(root.cpu-values[root.hover-cpu-index]) + " °C" : "--")
-                        + "  ·  GPU " + (root.hover-gpu-index >= 0 ? round(root.gpu-values[root.hover-gpu-index]) + " °C" : "--");
-            }
-            chart := Rectangle {
-                x: 10px; y: 24px; width: parent.width - 20px; height: parent.height - 32px;
-                // The view box matches the element size, so path coordinates are plain pixels.
-                Path { width: 100%; height: 100%; viewbox-width: chart.width / 1px; viewbox-height: chart.height / 1px; commands: root.cpu-path; stroke: #2dd4bf; stroke-width: 2px; fill: transparent; }
-                Path { width: 100%; height: 100%; viewbox-width: chart.width / 1px; viewbox-height: chart.height / 1px; commands: root.gpu-path; stroke: #a78bfa; stroke-width: 2px; fill: transparent; }
-                if chart-hover.has-hover: Rectangle {
-                    x: clamp(chart-hover.mouse-x, 0px, chart.width - 1px); width: 1px; height: 100%;
-                    background: Palette.foreground; opacity: 0.4;
-                }
-                chart-hover := TouchArea { }
-            }
-            HorizontalLayout {
-                x: parent.width - 130px; y: 4px; width: 120px; height: 16px; spacing: 10px;
-                Text { text: "● CPU"; font-size: 11px; color: #2dd4bf; }
-                Text { text: "● GPU"; font-size: 11px; color: #a78bfa; }
-            }
-        }
-
-        Rectangle {
-            border-radius: 10px;
-            background: Palette.alternate-background;
-            border-width: 1px;
-            border-color: Palette.border;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 6px;
-                HorizontalLayout {
-                    Text { text: "Fan curve for this profile"; font-weight: 500; color: Palette.foreground; vertical-alignment: center; }
-                    Rectangle { }
-                    Switch {
-                        text: "Fan control";
-                        checked <=> root.fan-control;
-                        toggled => { root.fan-control-toggled(self.checked); }
+        TabWidget {
+            Tab {
+                title: "Overview";
+                VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    // Equal stretch and preferred width; card texts elide, so text length cannot force a wider card.
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-temp; detail: root.cpu-detail; detail2: root.cpu-detail2; }
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "GPU"; value: root.gpu-temp; detail: root.gpu-detail; detail2: root.gpu-detail2; }
                     }
-                }
-                SettingRow {
-                    label: "Lowest speed"; minimum: 1500; maximum: 5900; value <=> root.min-rpm;
-                    value-text: round(root.min-rpm / 100) * 100 + " rpm";
-                    edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
-                }
-                SettingRow {
-                    label: "Highest speed"; minimum: 1500; maximum: 5900; value <=> root.max-rpm;
-                    value-text: round(root.max-rpm / 100) * 100 + " rpm";
-                    edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
-                }
-                SettingRow {
-                    label: "Speed up from"; minimum: 40; maximum: 85; value <=> root.start-c;
-                    value-text: round(root.start-c) + " °C";
-                    edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
-                }
-                SettingRow {
-                    label: "Highest speed at"; minimum: 45; maximum: 95; value <=> root.full-c;
-                    value-text: round(root.full-c) + " °C";
-                    edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
-                }
-                Text {
-                    text: "Fans run at " + round(root.min-rpm / 100) * 100 + " rpm up to " + round(root.start-c)
-                        + " °C, then speed up gradually and reach " + round(root.max-rpm / 100) * 100 + " rpm at "
-                        + round(root.full-c) + " °C. The hotter of CPU and GPU decides. These set fan speed only, not temperature limits.";
-                    font-size: 11px; wrap: word-wrap; color: Palette.foreground; opacity: 0.85;
-                }
-                Text {
-                    text: "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed.";
-                    font-size: 11px; wrap: word-wrap; color: Palette.foreground; opacity: 0.7;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Fans"; value: root.fan-main; detail: root.fan-detail; }
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Memory"; value: root.memory-main; detail: root.memory-detail; }
+                    }
+                    Panel {
+                        height: 120px;
+                        Text {
+                            x: 10px; y: 6px; font-size: 11px; color: Palette.foreground;
+                            opacity: chart-hover.has-hover ? 1.0 : 0.7;
+                            text: !chart-hover.has-hover ? "Temperature, last 2 minutes (30–100 °C)"
+                                : (root.hover-seconds-ago == 0 ? "Now" : root.hover-seconds-ago + " s ago")
+                                    + ":  CPU " + (root.hover-cpu-index >= 0 ? round(root.cpu-values[root.hover-cpu-index]) + " °C" : "--")
+                                    + "  ·  GPU " + (root.hover-gpu-index >= 0 ? round(root.gpu-values[root.hover-gpu-index]) + " °C" : "--");
+                        }
+                        chart := Rectangle {
+                            x: 10px; y: 24px; width: parent.width - 20px; height: parent.height - 32px;
+                            // The view box matches the element size, so path coordinates are plain pixels.
+                            Path { width: 100%; height: 100%; viewbox-width: chart.width / 1px; viewbox-height: chart.height / 1px; commands: root.cpu-path; stroke: #2dd4bf; stroke-width: 2px; fill: transparent; }
+                            Path { width: 100%; height: 100%; viewbox-width: chart.width / 1px; viewbox-height: chart.height / 1px; commands: root.gpu-path; stroke: #a78bfa; stroke-width: 2px; fill: transparent; }
+                            if chart-hover.has-hover: Rectangle {
+                                x: clamp(chart-hover.mouse-x, 0px, chart.width - 1px); width: 1px; height: 100%;
+                                background: Palette.foreground; opacity: 0.4;
+                            }
+                            chart-hover := TouchArea { }
+                        }
+                        HorizontalLayout {
+                            x: parent.width - 130px; y: 4px; width: 120px; height: 16px; spacing: 10px;
+                            Text { text: "● CPU"; font-size: 11px; color: #2dd4bf; }
+                            Text { text: "● GPU"; font-size: 11px; color: #a78bfa; }
+                        }
+                    }
+                    Rectangle { }
                 }
             }
-        }
 
-        HorizontalLayout {
-            Switch {
-                text: "Start with Windows (in the tray, no UAC prompt)";
-                checked <=> root.start-with-windows;
-                toggled => { root.start-with-windows-toggled(self.checked); }
+            Tab {
+                title: "Fans";
+                VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                Text { text: "Fan curve for this profile"; font-weight: 500; color: Palette.foreground; vertical-alignment: center; }
+                                Rectangle { }
+                                Switch {
+                                    text: "Fan control";
+                                    checked <=> root.fan-control;
+                                    toggled => { root.fan-control-toggled(self.checked); }
+                                }
+                            }
+                            SettingRow {
+                                label: "Lowest speed"; minimum: 1500; maximum: 5900; value <=> root.min-rpm;
+                                value-text: round(root.min-rpm / 100) * 100 + " rpm";
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                            }
+                            SettingRow {
+                                label: "Highest speed"; minimum: 1500; maximum: 5900; value <=> root.max-rpm;
+                                value-text: round(root.max-rpm / 100) * 100 + " rpm";
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                            }
+                            SettingRow {
+                                label: "Speed up from"; minimum: 40; maximum: 85; value <=> root.start-c;
+                                value-text: round(root.start-c) + " °C";
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                            }
+                            SettingRow {
+                                label: "Highest speed at"; minimum: 45; maximum: 95; value <=> root.full-c;
+                                value-text: round(root.full-c) + " °C";
+                                edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c); }
+                            }
+                            Hint {
+                                text: "Fans run at " + round(root.min-rpm / 100) * 100 + " rpm up to " + round(root.start-c)
+                                    + " °C, then speed up gradually and reach " + round(root.max-rpm / 100) * 100 + " rpm at "
+                                    + round(root.full-c) + " °C. The hotter of CPU and GPU decides. These set fan speed only, not temperature limits.";
+                            }
+                            Hint { text: "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed."; }
+                        }
+                    }
+                    Rectangle { }
+                }
+            }
+
+            Tab {
+                title: "Performance";
+                VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Text { text: "Performance for this profile"; font-weight: 500; color: Palette.foreground; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: "HP mode"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                Button { text: "Balanced"; primary: root.perf-bios-mode == 0; clicked => { root.perf-bios-mode = 0; root.send-performance(); } }
+                                Button { text: "Performance"; primary: root.perf-bios-mode == 1; clicked => { root.perf-bios-mode = 1; root.send-performance(); } }
+                                Button { text: "Cool"; primary: root.perf-bios-mode == 2; clicked => { root.perf-bios-mode = 2; root.send-performance(); } }
+                            }
+                            Text { text: "CPU"; font-size: 12px; color: Palette.foreground; opacity: 0.7; }
+                            SettingRow {
+                                label: "Power limit"; minimum: 10; maximum: 65; value <=> root.perf-cpu-w;
+                                value-text: round(root.perf-cpu-w) + " W";
+                                edited => { root.send-performance(); }
+                            }
+                            SettingRow {
+                                label: "Temperature limit"; minimum: 70; maximum: 105; value <=> root.perf-cpu-c;
+                                value-text: round(root.perf-cpu-c) + " °C";
+                                edited => { root.send-performance(); }
+                            }
+                            Hint { text: "Above the power limit the CPU slows down; at the temperature limit it slows down to stay there. HP's own setting is 65 W and 95 °C."; }
+                            Text { text: "GPU"; font-size: 12px; color: Palette.foreground; opacity: 0.7; }
+                            Switch {
+                                text: "Dynamic Boost (up to 100 W instead of 80 W)";
+                                checked <=> root.perf-gpu-boost;
+                                toggled => { root.send-performance(); }
+                            }
+                            SettingRow {
+                                label: "Temperature target"; minimum: 70; maximum: 85; value <=> root.perf-gpu-target;
+                                value-text: round(root.perf-gpu-target) + " °C";
+                                edited => { root.send-performance(); }
+                            }
+                            SettingRow {
+                                label: "Clock limit"; minimum: 900; maximum: 2100; value <=> root.perf-gpu-clock;
+                                value-text: root.perf-gpu-clock >= 2075 ? "No limit" : round(root.perf-gpu-clock / 50) * 50 + " MHz";
+                                edited => { root.send-performance(); }
+                            }
+                            Hint { text: "Above the temperature target the app lowers the GPU clock in small steps instead of letting the BIOS cut it hard at 87 °C, and lifts it again once the GPU cools down."; }
+                        }
+                    }
+                    Rectangle { }
+                }
+            }
+
+            Tab {
+                title: "Settings";
+                VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Switch {
+                                text: "Start with Windows (in the tray, no UAC prompt)";
+                                checked <=> root.start-with-windows;
+                                toggled => { root.start-with-windows-toggled(self.checked); }
+                            }
+                            Hint { text: "Open the app any time from the Start menu (\"Silent Performance\") without a UAC prompt."; }
+                        }
+                    }
+                    Rectangle { }
+                }
             }
         }
     }

@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod config;
 pub mod controller;
 pub mod fan;
+pub mod gpu_limit;
 pub mod hp_bios;
 pub mod icon;
 pub mod log;

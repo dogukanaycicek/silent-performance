@@ -30,8 +30,16 @@ const SIGNATURE: [u8; 4] = *b"SECU";
 const COMMAND_DEFAULT: i32 = 0x20008;
 
 const CMD_FAN_SPEED: u32 = 0x11;
+const CMD_THERMAL_MODE_SET: u32 = 0x1A;
+const CMD_GPU_MODES_GET: u32 = 0x21;
+const CMD_GPU_MODES_SET: u32 = 0x22;
 const CMD_MAX_FAN_SET: u32 = 0x27;
 const CMD_FAN_LEVEL_SET: u32 = 0x2E;
+
+/// Thermal policy v1 mode values (board 88D1 reports policy version 1).
+pub const THERMAL_MODE_BALANCED: u8 = 0x30;
+pub const THERMAL_MODE_PERFORMANCE: u8 = 0x31;
+pub const THERMAL_MODE_COOL: u8 = 0x50;
 
 /// Lowest fan level the app ever sends (×100 rpm). Level 0 stops the fans on this BIOS, it is not "automatic".
 pub const MIN_FAN_LEVEL: u8 = 15;
@@ -194,6 +202,29 @@ impl HpBios {
     pub fn restore_automatic(&self) -> Result<()> {
         self.set_max_fan(false)?;
         self.clear_fan_levels()
+    }
+
+    /// Switches the BIOS thermal mode (Balanced / Performance / Cool), like OMEN Gaming Hub does.
+    pub fn set_thermal_mode(&self, mode: u8) -> Result<()> {
+        self.call_checked(CMD_THERMAL_MODE_SET, &[0xFF, mode], 0).map(|_| ())
+    }
+
+    /// GPU power settings: [custom TGP, Dynamic Boost, D-state, slowdown temperature °C].
+    pub fn gpu_modes(&self) -> Result<[u8; 4]> {
+        let data = self.call_checked(CMD_GPU_MODES_GET, &[0, 0, 0, 0], 4)?;
+        data.get(..4)
+            .and_then(|d| d.try_into().ok())
+            .ok_or_else(|| fail("short GPU mode answer"))
+    }
+
+    /// Dynamic Boost lets the GPU take up to 100 W instead of 80 W (verified on 88D1).
+    pub fn set_gpu_boost(&self, on: bool) -> Result<()> {
+        let mut modes = self.gpu_modes()?;
+        if (modes[1] != 0) == on {
+            return Ok(());
+        }
+        modes[1] = on as u8;
+        self.call_checked(CMD_GPU_MODES_SET, &modes, 0).map(|_| ())
     }
 }
 

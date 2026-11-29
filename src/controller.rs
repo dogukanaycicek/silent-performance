@@ -13,9 +13,10 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
-use crate::config::Config;
+use crate::config::{BiosMode, Config, PerformanceProfile};
 use crate::fan::{FanCommand, FanController};
-use crate::hp_bios::HpBios;
+use crate::gpu_limit::GpuLimiter;
+use crate::hp_bios::{self, HpBios};
 use crate::log;
 use crate::ryzen::{PowerTable, RyzenSmu};
 use crate::sensors::{CpuReading, GpuReading, MemoryReading, Sensors};
@@ -47,6 +48,76 @@ pub struct Snapshot {
     pub fan_rpm: [Option<u32>; 2],
     pub fan_target_rpm: Option<u32>,
     pub state: ControlState,
+    /// GPU clock limit in force (user limit or temperature target), MHz.
+    pub gpu_clock_limit: Option<u32>,
+    /// True while the temperature target is holding the GPU clock down.
+    pub gpu_thermal_limited: bool,
+}
+
+/// Removes any GPU clock limit when dropped, so the GPU never stays capped after the app ends.
+struct ClockGuard<'a> {
+    sensors: &'a Sensors,
+    limited: Cell<bool>,
+}
+
+impl Drop for ClockGuard<'_> {
+    fn drop(&mut self) {
+        if self.limited.get() {
+            match self.sensors.set_gpu_clock_limit(None) {
+                Ok(()) => log::write("GPU clock limit removed"),
+                Err(e) => log::write(format!("Could not remove the GPU clock limit: {e}")),
+            }
+        }
+    }
+}
+
+/// Seconds between checks that the CPU limits are still what the profile wants
+/// (HP's own software writes them too).
+const CPU_LIMIT_CHECK_S: u32 = 5;
+
+fn bios_mode_value(mode: BiosMode) -> u8 {
+    match mode {
+        BiosMode::Balanced => hp_bios::THERMAL_MODE_BALANCED,
+        BiosMode::Performance => hp_bios::THERMAL_MODE_PERFORMANCE,
+        BiosMode::Cool => hp_bios::THERMAL_MODE_COOL,
+    }
+}
+
+fn apply_cpu_limits(ryzen: &RyzenSmu, performance: &PerformanceProfile) {
+    if let Err(e) = ryzen.set_power_limit(performance.cpu_power_w) {
+        log::write(format!("Could not set the CPU power limit: {e}"));
+    }
+    if let Err(e) = ryzen.set_temperature_limit(performance.cpu_temp_c) {
+        log::write(format!("Could not set the CPU temperature limit: {e}"));
+    }
+}
+
+/// Applies a profile's BIOS mode, GPU boost and CPU limits.
+fn apply_performance(bios: Option<&HpBios>, ryzen: Option<&RyzenSmu>, performance: &PerformanceProfile) {
+    if let Some(b) = bios {
+        if let Err(e) = b.set_thermal_mode(bios_mode_value(performance.bios_mode)) {
+            log::write(format!("Could not set the BIOS mode: {e}"));
+        }
+        if let Err(e) = b.set_gpu_boost(performance.gpu_boost) {
+            log::write(format!("Could not set GPU Dynamic Boost: {e}"));
+        }
+    }
+    if let Some(r) = ryzen {
+        apply_cpu_limits(r, performance);
+    }
+    log::write(format!(
+        "Performance applied: {:?}, CPU {} W / {} °C, GPU boost {}, GPU target {} °C",
+        performance.bios_mode, performance.cpu_power_w, performance.cpu_temp_c, performance.gpu_boost, performance.gpu_target_c
+    ));
+}
+
+/// True when the CPU limits read back differ from what the profile asks for.
+fn cpu_limits_drifted(table: &PowerTable, performance: &PerformanceProfile) -> bool {
+    let watts = performance.cpu_power_w as f32;
+    (table.stapm_limit_w - watts).abs() > 0.5
+        || (table.slow_limit_w - watts).abs() > 0.5
+        || (table.fast_limit_w - watts).abs() > 0.5
+        || (table.tctl_limit_c - performance.cpu_temp_c as f32).abs() > 0.5
 }
 
 pub enum Command {
@@ -117,9 +188,10 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
     };
     {
         let guard = FanGuard { bios: bios.as_ref(), engaged: Cell::new(false) };
+        let clock_guard = ClockGuard { sensors: &sensors, limited: Cell::new(false) };
         let hardware = Hardware { bios: bios.as_ref(), ryzen: ryzen.as_ref(), sensors: &sensors };
-        work_loop(&mut config, is_admin, &hardware, &guard, &shared, &commands);
-        // `guard` drops here (also during a panic) and restores automatic fans if needed.
+        work_loop(&mut config, is_admin, &hardware, &guard, &clock_guard, &shared, &commands);
+        // The guards drop here (also during a panic): automatic fans, no GPU clock limit.
     }
     drop(ryzen);
     drop(sensors);
@@ -138,11 +210,17 @@ fn work_loop(
     is_admin: bool,
     hardware: &Hardware,
     guard: &FanGuard,
+    clock_guard: &ClockGuard,
     shared: &Arc<Mutex<Snapshot>>,
     commands: &Receiver<Command>,
 ) {
     let Hardware { bios, ryzen, sensors } = *hardware;
     let mut fan = FanController::default();
+    let mut gpu_limiter = GpuLimiter::default();
+    let mut applied_performance: Option<PerformanceProfile> = None;
+    let mut applied_clock_limit: Option<Option<u32>> = None;
+    let mut since_cpu_check: u32 = 0;
+    let mut was_thermal_limited = false;
     let mut next_tick = Instant::now();
     loop {
         // Wait for the next tick while handling commands as they arrive.
@@ -174,6 +252,51 @@ fn work_loop(
             Some(b) => [b.fan_rpm(0).ok(), b.fan_rpm(1).ok()],
             None => [None, None],
         };
+
+        // Performance settings of the active profile: applied when they change, and the CPU
+        // limits are re-applied if something else (HP's own software) overwrites them.
+        let performance = config.active_performance();
+        if is_admin && applied_performance != Some(performance) {
+            apply_performance(bios, ryzen, &performance);
+            applied_performance = Some(performance);
+            since_cpu_check = 0;
+        }
+        since_cpu_check += 1;
+        if since_cpu_check >= CPU_LIMIT_CHECK_S {
+            since_cpu_check = 0;
+            if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
+                if cpu_limits_drifted(table, &performance) {
+                    log::write(format!(
+                        "CPU limits were changed to {:.0} W / {:.0} °C by something else; re-applying",
+                        table.stapm_limit_w, table.tctl_limit_c
+                    ));
+                    apply_cpu_limits(r, &performance);
+                }
+            }
+        }
+
+        // GPU temperature target and fixed clock limit.
+        let mut gpu_clock_limit = None;
+        if let (true, Some(g)) = (is_admin, gpu.as_ref()) {
+            let limit = gpu_limiter.tick(g.temp_c, performance.gpu_target_c, performance.gpu_clock_limit(), g.clock_mhz);
+            if applied_clock_limit != Some(limit) {
+                if let Err(e) = sensors.set_gpu_clock_limit(limit) {
+                    log::write(format!("Could not set the GPU clock limit to {limit:?}: {e}"));
+                }
+                clock_guard.limited.set(limit.is_some());
+                applied_clock_limit = Some(limit);
+            }
+            gpu_clock_limit = limit;
+            let thermal = gpu_limiter.thermal_cap().is_some();
+            if thermal != was_thermal_limited {
+                log::write(if thermal {
+                    format!("GPU above {} °C target: lowering its clock limit", performance.gpu_target_c)
+                } else {
+                    "GPU back under its temperature target: clock limit lifted".to_string()
+                });
+                was_thermal_limited = thermal;
+            }
+        }
 
         let state = match bios {
             None if !is_admin => ControlState::NoAccess,
@@ -211,7 +334,17 @@ fn work_loop(
 
         let fan_target_rpm = matches!(state, ControlState::Active | ControlState::Emergency).then(|| fan.target_rpm());
         if let Ok(mut snapshot) = shared.lock() {
-            *snapshot = Snapshot { cpu, cpu_power, gpu, memory, fan_rpm, fan_target_rpm, state };
+            *snapshot = Snapshot {
+                cpu,
+                cpu_power,
+                gpu,
+                memory,
+                fan_rpm,
+                fan_target_rpm,
+                state,
+                gpu_clock_limit,
+                gpu_thermal_limited: was_thermal_limited,
+            };
         }
     }
 }

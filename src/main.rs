@@ -15,7 +15,7 @@ use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow};
 use windows::core::{HSTRING, PCWSTR, w};
 
-use silent_performance::config::{Config, FanProfile, ProfileId};
+use silent_performance::config::{BiosMode, Config, FanProfile, PerformanceProfile, ProfileId};
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
 use silent_performance::{autostart, icon, log, watchdog};
 
@@ -75,6 +75,15 @@ fn apply_profile_to_ui(window: &AppWindow, profile: FanProfile) {
     window.set_full_c(profile.full_c as f32);
 }
 
+fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) {
+    window.set_perf_bios_mode(performance.bios_mode.index());
+    window.set_perf_cpu_w(performance.cpu_power_w as f32);
+    window.set_perf_cpu_c(performance.cpu_temp_c as f32);
+    window.set_perf_gpu_boost(performance.gpu_boost);
+    window.set_perf_gpu_target(performance.gpu_target_c as f32);
+    window.set_perf_gpu_clock(performance.gpu_clock_limit_mhz as f32);
+}
+
 fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &mut History) {
     let cpu = snapshot.cpu;
     window.set_cpu_temp(cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()).into());
@@ -99,8 +108,13 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
         Some(gpu) => {
             window.set_gpu_temp(format!("{:.0} °C", gpu.temp_c).into());
             window.set_gpu_detail(format!("{:.0} W · {} MHz · {}% load", gpu.power_w, gpu.clock_mhz, gpu.usage_pct).into());
+            let limit = match (snapshot.gpu_clock_limit, snapshot.gpu_thermal_limited) {
+                (Some(mhz), true) => format!(" · held at {mhz} MHz (temp)"),
+                (Some(mhz), false) => format!(" · limit {mhz} MHz"),
+                (None, _) => String::new(),
+            };
             window.set_gpu_detail2(
-                format!("VRAM {:.1} / {:.1} GB", gpu.vram_used_mb as f32 / 1024.0, gpu.vram_total_mb as f32 / 1024.0).into(),
+                format!("VRAM {:.1} / {:.1} GB{limit}", gpu.vram_used_mb as f32 / 1024.0, gpu.vram_total_mb as f32 / 1024.0).into(),
             );
         }
         None => {
@@ -248,6 +262,7 @@ fn main() -> Result<(), slint::PlatformError> {
         window.set_fan_control(config.fan_control);
         window.set_start_with_windows(config.start_with_windows);
         apply_profile_to_ui(&window, config.active_profile());
+        apply_performance_to_ui(&window, config.active_performance());
     }
 
     let dirty = Rc::new(Cell::new(false));
@@ -272,6 +287,7 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(window) = window_weak.upgrade() {
                 window.set_active_profile(id.index() as i32);
                 apply_profile_to_ui(&window, config.borrow().profile(id));
+                apply_performance_to_ui(&window, config.borrow().performance(id));
             }
             if let Some(tray) = tray_weak.upgrade() {
                 tray.set_active_profile(id.index() as i32);
@@ -306,6 +322,38 @@ fn main() -> Result<(), slint::PlatformError> {
                     || sanitized.start_c != edited.start_c || sanitized.full_c != edited.full_c
                 {
                     apply_profile_to_ui(&window, sanitized);
+                }
+            }
+            send_config();
+        }
+    });
+
+    window.on_performance_edited({
+        let config = config.clone();
+        let window_weak = window.as_weak();
+        let send_config = send_config.clone();
+        move |mode, cpu_w, cpu_c, gpu_boost, gpu_target, gpu_clock| {
+            let edited = PerformanceProfile {
+                bios_mode: BiosMode::from_index(mode),
+                cpu_power_w: cpu_w.round() as u32,
+                cpu_temp_c: cpu_c.round() as u32,
+                gpu_boost,
+                gpu_target_c: gpu_target.round() as u32,
+                gpu_clock_limit_mhz: gpu_clock.round() as u32,
+            };
+            let active = config.borrow().active;
+            config.borrow_mut().set_performance(active, edited);
+            let sanitized = config.borrow().performance(active);
+            if sanitized != edited {
+                if let Some(window) = window_weak.upgrade() {
+                    // Keep the GPU clock slider where the user left it unless it was outside the limits.
+                    if sanitized.gpu_clock_limit_mhz.abs_diff(edited.gpu_clock_limit_mhz) > 25
+                        || sanitized.cpu_power_w != edited.cpu_power_w
+                        || sanitized.cpu_temp_c != edited.cpu_temp_c
+                        || sanitized.gpu_target_c != edited.gpu_target_c
+                    {
+                        apply_performance_to_ui(&window, sanitized);
+                    }
                 }
             }
             send_config();
