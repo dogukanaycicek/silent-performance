@@ -255,7 +255,7 @@ fn work_loop(
 
         // Performance settings of the active profile: applied when they change, and the CPU
         // limits are re-applied if something else (HP's own software) overwrites them.
-        let performance = config.active_performance();
+        let performance = config.active_profile().performance;
         if is_admin && applied_performance != Some(performance) {
             apply_performance(bios, ryzen, &performance);
             applied_performance = Some(performance);
@@ -309,7 +309,7 @@ fn work_loop(
                 ControlState::Paused
             }
             Some(b) => {
-                let command = fan.tick(&config.active_profile(), cpu.temp_c, gpu.as_ref().map(|g| g.temp_c));
+                let command = fan.tick(&config.active_profile().fan, cpu.temp_c, gpu.as_ref().map(|g| g.temp_c));
                 let result = match command {
                     FanCommand::None => Ok(()),
                     FanCommand::SetLevels(cpu_level, gpu_level) => b.set_fan_levels(cpu_level, gpu_level),

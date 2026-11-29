@@ -12,6 +12,7 @@ pub mod icon;
 pub mod log;
 pub mod paths;
 pub mod pawnio;
+pub mod power;
 pub mod ryzen;
 pub mod sensors;
 pub mod watchdog;

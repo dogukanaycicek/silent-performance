@@ -1,6 +1,12 @@
 //! User settings, stored as TOML in `%APPDATA%\SilentPerformance\config.toml`.
 //! Every value is clamped to hard limits when loaded or changed.
+//!
+//! Settings are organised as four modes (Quiet, Balanced, Game, Max). Each mode holds profiles:
+//! built-in ones (which can be edited and reset) and the user's own. The app remembers the last
+//! profile chosen while plugged in and while on battery, and switches between them when the power
+//! source changes.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -25,6 +31,10 @@ pub const GPU_TARGET_MAX_C: u32 = 85;
 /// GPU clock limit range in MHz; the top value means "no limit".
 pub const GPU_CLOCK_MIN_MHZ: u32 = 900;
 pub const GPU_CLOCK_MAX_MHZ: u32 = 2100;
+
+/// Profile chosen the first time the laptop runs on battery / on the charger.
+pub const DEFAULT_BATTERY_PROFILE: &str = "quiet-battery";
+pub const DEFAULT_PLUGGED_PROFILE: &str = "balanced-plugged";
 
 /// HP BIOS thermal mode (the same modes OMEN Gaming Hub switches).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +63,46 @@ impl BiosMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Mode {
+    Quiet,
+    #[default]
+    Balanced,
+    Game,
+    Max,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Quiet, Mode::Balanced, Mode::Game, Mode::Max];
+
+    pub fn index(self) -> i32 {
+        match self {
+            Mode::Quiet => 0,
+            Mode::Balanced => 1,
+            Mode::Game => 2,
+            Mode::Max => 3,
+        }
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            0 => Mode::Quiet,
+            2 => Mode::Game,
+            3 => Mode::Max,
+            _ => Mode::Balanced,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Quiet => "quiet",
+            Mode::Balanced => "balanced",
+            Mode::Game => "game",
+            Mode::Max => "max",
+        }
+    }
+}
+
 /// Performance settings of a profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PerformanceProfile {
@@ -77,63 +127,13 @@ impl PerformanceProfile {
             cpu_temp_c: self.cpu_temp_c.clamp(CPU_TEMP_MIN_C, CPU_TEMP_MAX_C),
             gpu_boost: self.gpu_boost,
             gpu_target_c: self.gpu_target_c.clamp(GPU_TARGET_MIN_C, GPU_TARGET_MAX_C),
-            gpu_clock_limit_mhz: (self.gpu_clock_limit_mhz + 25) / 50 * 50,
+            gpu_clock_limit_mhz: ((self.gpu_clock_limit_mhz + 25) / 50 * 50).clamp(GPU_CLOCK_MIN_MHZ, GPU_CLOCK_MAX_MHZ),
         }
-        .clamp_clock()
-    }
-
-    fn clamp_clock(mut self) -> Self {
-        self.gpu_clock_limit_mhz = self.gpu_clock_limit_mhz.clamp(GPU_CLOCK_MIN_MHZ, GPU_CLOCK_MAX_MHZ);
-        self
     }
 
     /// The fixed clock limit, or `None` when set to "no limit".
     pub fn gpu_clock_limit(&self) -> Option<u32> {
         (self.gpu_clock_limit_mhz < GPU_CLOCK_MAX_MHZ).then_some(self.gpu_clock_limit_mhz)
-    }
-
-    pub fn defaults(id: ProfileId) -> Self {
-        let base = Self {
-            bios_mode: BiosMode::Performance,
-            cpu_power_w: 45,
-            cpu_temp_c: 95,
-            gpu_boost: true,
-            gpu_target_c: 85,
-            gpu_clock_limit_mhz: GPU_CLOCK_MAX_MHZ,
-        };
-        match id {
-            ProfileId::Quiet => Self { bios_mode: BiosMode::Balanced, cpu_power_w: 25, gpu_boost: false, gpu_target_c: 80, ..base },
-            ProfileId::Game => base,
-            ProfileId::Max => Self { cpu_power_w: CPU_POWER_MAX_W, ..base },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ProfileId {
-    #[default]
-    Quiet,
-    Game,
-    Max,
-}
-
-impl ProfileId {
-    pub const ALL: [ProfileId; 3] = [ProfileId::Quiet, ProfileId::Game, ProfileId::Max];
-
-    pub fn index(self) -> usize {
-        match self {
-            ProfileId::Quiet => 0,
-            ProfileId::Game => 1,
-            ProfileId::Max => 2,
-        }
-    }
-
-    pub fn from_index(index: i32) -> Self {
-        match index {
-            0 => ProfileId::Quiet,
-            2 => ProfileId::Max,
-            _ => ProfileId::Game,
-        }
     }
 }
 
@@ -155,107 +155,235 @@ impl FanProfile {
         let full_c = self.full_c.clamp(start_c + FULL_TEMP_GAP, FULL_TEMP_MAX);
         Self { min_rpm, max_rpm, start_c, full_c }
     }
-
-    pub fn defaults(id: ProfileId) -> Self {
-        match id {
-            ProfileId::Quiet => Self { min_rpm: 2000, max_rpm: 3000, start_c: 60, full_c: 88 },
-            ProfileId::Game => Self { min_rpm: 2500, max_rpm: 4500, start_c: 62, full_c: 86 },
-            ProfileId::Max => Self { min_rpm: 3000, max_rpm: 5900, start_c: 55, full_c: 82 },
-        }
-    }
 }
 
 fn round_100(rpm: u32) -> u32 {
     (rpm + 50) / 100 * 100
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    /// Stable identifier ("quiet-plugged", "custom-1", ...).
+    pub id: String,
+    pub mode: Mode,
+    pub name: String,
+    pub builtin: bool,
+    pub fan: FanProfile,
+    pub performance: PerformanceProfile,
+}
+
+impl Profile {
+    fn sanitized(mut self) -> Self {
+        self.fan = self.fan.sanitized();
+        self.performance = self.performance.sanitized();
+        self.name = self.name.trim().chars().take(32).collect();
+        if self.name.is_empty() {
+            self.name = "Profile".into();
+        }
+        self
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn builtin(
+    id: &str,
+    mode: Mode,
+    name: &str,
+    bios_mode: BiosMode,
+    cpu: (u32, u32),
+    gpu: (bool, u32, u32),
+    fan: (u32, u32, u32, u32),
+) -> Profile {
+    Profile {
+        id: id.into(),
+        mode,
+        name: name.into(),
+        builtin: true,
+        fan: FanProfile { min_rpm: fan.0, max_rpm: fan.1, start_c: fan.2, full_c: fan.3 },
+        performance: PerformanceProfile {
+            bios_mode,
+            cpu_power_w: cpu.0,
+            cpu_temp_c: cpu.1,
+            gpu_boost: gpu.0,
+            gpu_target_c: gpu.1,
+            gpu_clock_limit_mhz: gpu.2,
+        },
+    }
+}
+
+/// The built-in profiles with their default values.
+pub fn builtin_profiles() -> Vec<Profile> {
+    use BiosMode::*;
+    const NO_LIMIT: u32 = GPU_CLOCK_MAX_MHZ;
+    vec![
+        builtin("quiet-plugged", Mode::Quiet, "Plugged in", Cool, (20, 90), (false, 80, NO_LIMIT), (1800, 2800, 60, 90)),
+        builtin("quiet-battery", Mode::Quiet, "On battery", Cool, (12, 75), (false, 70, 900), (1500, 2500, 60, 90)),
+        builtin("balanced-plugged", Mode::Balanced, "Plugged in", Balanced, (35, 90), (false, 80, NO_LIMIT), (2000, 3500, 60, 88)),
+        builtin("balanced-battery", Mode::Balanced, "On battery", Balanced, (25, 85), (false, 75, 1200), (1800, 3000, 60, 88)),
+        builtin("game-cpu", Mode::Game, "CPU-heavy", Performance, (60, 95), (false, 85, NO_LIMIT), (2500, 4500, 62, 86)),
+        builtin("game-gpu", Mode::Game, "GPU-heavy", Performance, (35, 95), (true, 85, NO_LIMIT), (2500, 4500, 62, 86)),
+        builtin("max", Mode::Max, "Max", Performance, (65, 95), (true, 85, NO_LIMIT), (3000, 5900, 55, 82)),
+    ]
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub active: ProfileId,
     pub fan_control: bool,
     pub start_with_windows: bool,
-    pub quiet: FanProfile,
-    pub game: FanProfile,
-    pub max: FanProfile,
-    pub quiet_performance: PerformanceProfile,
-    pub game_performance: PerformanceProfile,
-    pub max_performance: PerformanceProfile,
+    /// Profile in use (also restored at start).
+    pub active: String,
+    /// Last profile chosen while on the charger / on battery.
+    pub last_plugged: Option<String>,
+    pub last_battery: Option<String>,
+    /// Last profile chosen in each mode, keyed by mode name.
+    pub last_in_mode: BTreeMap<String, String>,
+    pub profiles: Vec<Profile>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            active: ProfileId::Quiet,
             fan_control: true,
             start_with_windows: true,
-            quiet: FanProfile::defaults(ProfileId::Quiet),
-            game: FanProfile::defaults(ProfileId::Game),
-            max: FanProfile::defaults(ProfileId::Max),
-            quiet_performance: PerformanceProfile::defaults(ProfileId::Quiet),
-            game_performance: PerformanceProfile::defaults(ProfileId::Game),
-            max_performance: PerformanceProfile::defaults(ProfileId::Max),
+            active: DEFAULT_PLUGGED_PROFILE.into(),
+            last_plugged: None,
+            last_battery: None,
+            last_in_mode: BTreeMap::new(),
+            profiles: builtin_profiles(),
         }
     }
 }
 
 impl Config {
-    pub fn profile(&self, id: ProfileId) -> FanProfile {
-        match id {
-            ProfileId::Quiet => self.quiet,
-            ProfileId::Game => self.game,
-            ProfileId::Max => self.max,
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    fn profile_mut(&mut self, id: &str) -> Option<&mut Profile> {
+        self.profiles.iter_mut().find(|p| p.id == id)
+    }
+
+    /// The profile in use; falls back to the first one if `active` is unknown.
+    pub fn active_profile(&self) -> &Profile {
+        self.profile(&self.active).unwrap_or(&self.profiles[0])
+    }
+
+    pub fn profiles_in(&self, mode: Mode) -> impl Iterator<Item = &Profile> {
+        self.profiles.iter().filter(move |p| p.mode == mode)
+    }
+
+    /// Makes `id` the active profile and remembers it for the current power source and its mode.
+    pub fn select(&mut self, id: &str, on_battery: bool) {
+        let Some(mode) = self.profile(id).map(|p| p.mode) else { return };
+        self.active = id.into();
+        if on_battery {
+            self.last_battery = Some(id.into());
+        } else {
+            self.last_plugged = Some(id.into());
+        }
+        self.last_in_mode.insert(mode.key().into(), id.into());
+    }
+
+    /// The profile to use for a mode: the last one chosen there, else its first profile.
+    pub fn profile_for_mode(&self, mode: Mode) -> Option<String> {
+        self.last_in_mode
+            .get(mode.key())
+            .filter(|id| self.profile(id).is_some_and(|p| p.mode == mode))
+            .cloned()
+            .or_else(|| self.profiles_in(mode).next().map(|p| p.id.clone()))
+    }
+
+    /// The profile to switch to when the power source becomes `on_battery`.
+    pub fn profile_for_power(&self, on_battery: bool) -> String {
+        let (remembered, fallback) = if on_battery {
+            (&self.last_battery, DEFAULT_BATTERY_PROFILE)
+        } else {
+            (&self.last_plugged, DEFAULT_PLUGGED_PROFILE)
+        };
+        remembered.as_deref().filter(|id| self.profile(id).is_some()).unwrap_or(fallback).to_string()
+    }
+
+    pub fn update_fan(&mut self, id: &str, fan: FanProfile) {
+        if let Some(p) = self.profile_mut(id) {
+            p.fan = fan.sanitized();
         }
     }
 
-    pub fn set_profile(&mut self, id: ProfileId, profile: FanProfile) {
-        let profile = profile.sanitized();
-        match id {
-            ProfileId::Quiet => self.quiet = profile,
-            ProfileId::Game => self.game = profile,
-            ProfileId::Max => self.max = profile,
+    pub fn update_performance(&mut self, id: &str, performance: PerformanceProfile) {
+        if let Some(p) = self.profile_mut(id) {
+            p.performance = performance.sanitized();
         }
     }
 
-    pub fn active_profile(&self) -> FanProfile {
-        self.profile(self.active)
+    /// Copies profile `from` into a new profile of the same mode and returns its id.
+    pub fn add_custom(&mut self, from: &str, name: &str) -> Option<String> {
+        let source = self.profile(from)?.clone();
+        let number = (1..).find(|n| self.profile(&format!("custom-{n}")).is_none())?;
+        let id = format!("custom-{number}");
+        let profile = Profile { id: id.clone(), name: name.into(), builtin: false, ..source }.sanitized();
+        self.profiles.push(profile);
+        Some(id)
     }
 
-    pub fn performance(&self, id: ProfileId) -> PerformanceProfile {
-        match id {
-            ProfileId::Quiet => self.quiet_performance,
-            ProfileId::Game => self.game_performance,
-            ProfileId::Max => self.max_performance,
+    /// Deletes a user profile (built-ins cannot be deleted) and returns where to go next.
+    pub fn delete_custom(&mut self, id: &str) -> Option<String> {
+        let mode = self.profile(id).filter(|p| !p.builtin)?.mode;
+        self.profiles.retain(|p| p.id != id);
+        for remembered in [&mut self.last_plugged, &mut self.last_battery] {
+            if remembered.as_deref() == Some(id) {
+                *remembered = None;
+            }
+        }
+        self.last_in_mode.retain(|_, v| v != id);
+        self.profile_for_mode(mode)
+    }
+
+    /// Restores a built-in profile's default values.
+    pub fn reset_builtin(&mut self, id: &str) {
+        if let Some(default) = builtin_profiles().into_iter().find(|p| p.id == id) {
+            if let Some(p) = self.profile_mut(id) {
+                *p = default;
+            }
         }
     }
 
-    pub fn set_performance(&mut self, id: ProfileId, performance: PerformanceProfile) {
-        let performance = performance.sanitized();
-        match id {
-            ProfileId::Quiet => self.quiet_performance = performance,
-            ProfileId::Game => self.game_performance = performance,
-            ProfileId::Max => self.max_performance = performance,
+    pub fn rename(&mut self, id: &str, name: &str) {
+        if let Some(p) = self.profile_mut(id) {
+            if !p.builtin {
+                p.name = name.into();
+                *p = p.clone().sanitized();
+            }
         }
-    }
-
-    pub fn active_performance(&self) -> PerformanceProfile {
-        self.performance(self.active)
     }
 
     fn path() -> Option<PathBuf> {
         crate::paths::settings_dir().map(|dir| dir.join("config.toml"))
     }
 
+    /// Clamps every value and makes sure all built-in profiles exist and `active` is valid.
+    fn repaired(mut self) -> Self {
+        for default in builtin_profiles() {
+            if self.profile(&default.id).is_none() {
+                self.profiles.push(default);
+            }
+        }
+        self.profiles = self.profiles.into_iter().map(Profile::sanitized).collect();
+        // Keep the built-in order first, user profiles after, each group in creation order.
+        let order = builtin_profiles();
+        self.profiles.sort_by_key(|p| order.iter().position(|b| b.id == p.id).unwrap_or(usize::MAX));
+        if self.profile(&self.active).is_none() {
+            self.active = DEFAULT_PLUGGED_PROFILE.into();
+        }
+        self
+    }
+
     pub fn load() -> Self {
-        let mut config = Self::path()
+        Self::path()
             .and_then(|path| fs::read_to_string(path).ok())
             .and_then(|text| toml::from_str::<Config>(&text).ok())
-            .unwrap_or_default();
-        for id in ProfileId::ALL {
-            config.set_profile(id, config.profile(id));
-            config.set_performance(id, config.performance(id));
-        }
-        config
+            .unwrap_or_default()
+            .repaired()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -273,16 +401,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sanitize_enforces_hard_limits() {
+    fn fan_limits_are_clamped() {
         let p = FanProfile { min_rpm: 0, max_rpm: 9000, start_c: 10, full_c: 200 }.sanitized();
         assert_eq!(p, FanProfile { min_rpm: FAN_RPM_MIN, max_rpm: FAN_RPM_MAX, start_c: START_TEMP_MIN, full_c: FULL_TEMP_MAX });
-    }
-
-    #[test]
-    fn sanitize_keeps_order() {
-        let p = FanProfile { min_rpm: 4000, max_rpm: 3000, start_c: 80, full_c: 70 }.sanitized();
-        assert!(p.max_rpm >= p.min_rpm);
-        assert!(p.full_c >= p.start_c + FULL_TEMP_GAP);
+        let q = FanProfile { min_rpm: 4000, max_rpm: 3000, start_c: 80, full_c: 70 }.sanitized();
+        assert!(q.max_rpm >= q.min_rpm && q.full_c >= q.start_c + FULL_TEMP_GAP);
     }
 
     #[test]
@@ -300,19 +423,63 @@ mod tests {
         assert_eq!(p.cpu_temp_c, CPU_TEMP_MAX_C);
         assert_eq!(p.gpu_target_c, GPU_TARGET_MAX_C);
         assert_eq!(p.gpu_clock_limit_mhz, GPU_CLOCK_MIN_MHZ);
-        assert_eq!(PerformanceProfile::defaults(ProfileId::Game).gpu_clock_limit(), None);
     }
 
     #[test]
-    fn old_config_without_performance_gets_defaults() {
+    fn builtin_profiles_are_already_within_limits() {
+        for p in builtin_profiles() {
+            assert_eq!(p.clone().sanitized(), p, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn power_source_remembers_last_choice() {
+        let mut c = Config::default();
+        assert_eq!(c.profile_for_power(true), DEFAULT_BATTERY_PROFILE);
+        assert_eq!(c.profile_for_power(false), DEFAULT_PLUGGED_PROFILE);
+        c.select("max", true);
+        c.select("game-gpu", false);
+        assert_eq!(c.profile_for_power(true), "max");
+        assert_eq!(c.profile_for_power(false), "game-gpu");
+    }
+
+    #[test]
+    fn mode_returns_last_profile_used_there() {
+        let mut c = Config::default();
+        assert_eq!(c.profile_for_mode(Mode::Game).as_deref(), Some("game-cpu"));
+        c.select("game-gpu", false);
+        assert_eq!(c.profile_for_mode(Mode::Game).as_deref(), Some("game-gpu"));
+    }
+
+    #[test]
+    fn custom_profiles_copy_reset_and_delete() {
+        let mut c = Config::default();
+        let id = c.add_custom("game-cpu", "CS2").unwrap();
+        assert_eq!(c.profile(&id).unwrap().mode, Mode::Game);
+        assert_eq!(c.profile(&id).unwrap().performance, c.profile("game-cpu").unwrap().performance);
+        c.select(&id, false);
+        assert_eq!(c.delete_custom(&id).as_deref(), Some("game-cpu"));
+        assert!(c.profile(&id).is_none());
+        assert_eq!(c.profile_for_power(false), DEFAULT_PLUGGED_PROFILE);
+        assert!(c.delete_custom("max").is_none(), "built-ins cannot be deleted");
+
+        c.update_performance("max", PerformanceProfile { cpu_power_w: 20, ..c.profile("max").unwrap().performance });
+        c.reset_builtin("max");
+        assert_eq!(c.profile("max").unwrap().performance.cpu_power_w, 65);
+    }
+
+    #[test]
+    fn old_or_partial_config_is_repaired() {
         let old = "active = \"Game\"\nfan_control = true\n[quiet]\nmin_rpm = 2000\nmax_rpm = 3000\nstart_c = 60\nfull_c = 88\n";
-        let config: Config = toml::from_str(old).unwrap();
-        assert_eq!(config.game_performance, PerformanceProfile::defaults(ProfileId::Game));
+        let config = toml::from_str::<Config>(old).unwrap().repaired();
+        assert_eq!(config.profiles.len(), builtin_profiles().len());
+        assert_eq!(config.active, DEFAULT_PLUGGED_PROFILE);
     }
 
     #[test]
     fn config_round_trips_through_toml() {
-        let config = Config::default();
+        let mut config = Config::default();
+        config.add_custom("quiet-plugged", "Night");
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
     }

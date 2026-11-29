@@ -1,4 +1,9 @@
-import { Button, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
+import { Button, LineEdit, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
+
+export struct ProfileItem {
+    id: string,
+    name: string,
+}
 
 component Card inherits Rectangle {
     in property <string> title;
@@ -31,6 +36,15 @@ component Hint inherits Text {
     wrap: word-wrap;
     color: Palette.foreground;
     opacity: 0.75;
+}
+
+component ProfileActions inherits HorizontalLayout {
+    in property <bool> builtin;
+    callback reset();
+    callback delete();
+    Rectangle { }
+    if root.builtin: Button { text: "Reset to default"; clicked => { root.reset(); } }
+    if !root.builtin: Button { text: "Delete profile"; clicked => { root.delete(); } }
 }
 
 component SettingRow inherits HorizontalLayout {
@@ -87,7 +101,14 @@ export component AppWindow inherits Window {
 
     in-out property <bool> fan-control: true;
     in-out property <bool> start-with-windows: true;
-    in-out property <int> active-profile: 1;
+    // Modes: 0 Quiet, 1 Balanced, 2 Game, 3 Max. Profiles of the active mode, and the active profile.
+    in property <int> active-mode: 1;
+    in property <[ProfileItem]> mode-profiles;
+    in property <string> active-profile-id;
+    in property <string> active-profile-name;
+    in property <bool> active-builtin: true;
+    in property <string> power-text;
+    property <bool> adding-profile: false;
     in-out property <float> min-rpm: 2500;
     in-out property <float> max-rpm: 4500;
     in-out property <float> start-c: 62;
@@ -100,7 +121,11 @@ export component AppWindow inherits Window {
     in-out property <float> perf-gpu-target: 85;
     in-out property <float> perf-gpu-clock: 2100;
 
-    callback profile-selected(int);
+    callback mode-selected(int);
+    callback profile-chosen(string);
+    callback save-as-new(string);
+    callback delete-profile();
+    callback reset-profile();
     callback profile-edited(float, float, float, float);
     callback performance-edited(int, float, float, bool, float, float);
     callback fan-control-toggled(bool);
@@ -119,7 +144,11 @@ export component AppWindow inherits Window {
             spacing: 8px;
             Text { text: "Silent Performance"; font-size: 20px; font-weight: 500; color: Palette.foreground; vertical-alignment: center; }
             Rectangle { }
-            Text { text: root.status-text; font-size: 12px; vertical-alignment: center; color: root.status-warning ? #d97706 : Palette.foreground; opacity: root.status-warning ? 1.0 : 0.7; }
+            VerticalLayout {
+                alignment: center;
+                Text { text: root.status-text; font-size: 12px; horizontal-alignment: right; color: root.status-warning ? #d97706 : Palette.foreground; opacity: root.status-warning ? 1.0 : 0.7; }
+                Text { text: root.power-text; font-size: 11px; horizontal-alignment: right; color: Palette.foreground; opacity: 0.6; }
+            }
         }
 
         if root.needs-admin: Rectangle {
@@ -135,11 +164,37 @@ export component AppWindow inherits Window {
             }
         }
 
+        // Mode, then the profiles inside it.
         HorizontalLayout {
             spacing: 8px;
-            Button { text: "Quiet"; primary: root.active-profile == 0; clicked => { root.profile-selected(0); } }
-            Button { text: "Game"; primary: root.active-profile == 1; clicked => { root.profile-selected(1); } }
-            Button { text: "Max"; primary: root.active-profile == 2; clicked => { root.profile-selected(2); } }
+            Button { text: "Quiet"; primary: root.active-mode == 0; clicked => { root.adding-profile = false; root.mode-selected(0); } }
+            Button { text: "Balanced"; primary: root.active-mode == 1; clicked => { root.adding-profile = false; root.mode-selected(1); } }
+            Button { text: "Game"; primary: root.active-mode == 2; clicked => { root.adding-profile = false; root.mode-selected(2); } }
+            Button { text: "Max"; primary: root.active-mode == 3; clicked => { root.adding-profile = false; root.mode-selected(3); } }
+        }
+        if !root.adding-profile: HorizontalLayout {
+            spacing: 6px;
+            for profile in root.mode-profiles: Button {
+                text: profile.name;
+                primary: profile.id == root.active-profile-id;
+                clicked => { root.profile-chosen(profile.id); }
+            }
+            Rectangle { }
+            Button { text: "+ New profile"; clicked => { root.adding-profile = true; } }
+        }
+        if root.adding-profile: HorizontalLayout {
+            spacing: 6px;
+            new-name := LineEdit {
+                placeholder-text: "Name for a copy of \"" + root.active-profile-name + "\"";
+                accepted(text) => { if (text != "") { root.save-as-new(text); root.adding-profile = false; } }
+            }
+            Button {
+                text: "Save";
+                primary: true;
+                enabled: new-name.text != "";
+                clicked => { root.save-as-new(new-name.text); root.adding-profile = false; }
+            }
+            Button { text: "Cancel"; clicked => { root.adding-profile = false; } }
         }
 
         TabWidget {
@@ -200,7 +255,7 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 6px;
                             HorizontalLayout {
-                                Text { text: "Fan curve for this profile"; font-weight: 500; color: Palette.foreground; vertical-alignment: center; }
+                                Text { text: "Fan curve · " + root.active-profile-name; font-weight: 500; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
                                 Rectangle { }
                                 Switch {
                                     text: "Fan control";
@@ -236,6 +291,11 @@ export component AppWindow inherits Window {
                             Hint { text: "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed."; }
                         }
                     }
+                    ProfileActions {
+                        builtin: root.active-builtin;
+                        reset => { root.reset-profile(); }
+                        delete => { root.delete-profile(); }
+                    }
                     Rectangle { }
                 }
             }
@@ -249,7 +309,7 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 12px;
                             spacing: 6px;
-                            Text { text: "Performance for this profile"; font-weight: 500; color: Palette.foreground; }
+                            Text { text: "Performance · " + root.active-profile-name; font-weight: 500; color: Palette.foreground; overflow: elide; }
                             HorizontalLayout {
                                 spacing: 8px;
                                 Text { text: "HP mode"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
@@ -288,6 +348,11 @@ export component AppWindow inherits Window {
                             Hint { text: "Above the temperature target the app lowers the GPU clock in small steps instead of letting the BIOS cut it hard at 87 °C, and lifts it again once the GPU cools down."; }
                         }
                     }
+                    ProfileActions {
+                        builtin: root.active-builtin;
+                        reset => { root.reset-profile(); }
+                        delete => { root.delete-profile(); }
+                    }
                     Rectangle { }
                 }
             }
@@ -319,12 +384,12 @@ export component AppWindow inherits Window {
 export component AppTray inherits SystemTrayIcon {
     in property <image> tray-icon;
     in property <string> tray-tooltip: "Silent Performance";
-    in property <int> active-profile: 1;
+    in property <int> active-mode: 1;
     icon: root.tray-icon;
     tooltip: root.tray-tooltip;
 
     callback show-window();
-    callback select-profile(int);
+    callback select-mode(int);
     callback quit();
 
     clicked => { root.show-window(); }
@@ -332,9 +397,10 @@ export component AppTray inherits SystemTrayIcon {
     Menu {
         MenuItem { title: "Open"; activated => { root.show-window(); } }
         MenuSeparator { }
-        MenuItem { title: (root.active-profile == 0 ? "● " : "    ") + "Quiet"; activated => { root.select-profile(0); } }
-        MenuItem { title: (root.active-profile == 1 ? "● " : "    ") + "Game"; activated => { root.select-profile(1); } }
-        MenuItem { title: (root.active-profile == 2 ? "● " : "    ") + "Max"; activated => { root.select-profile(2); } }
+        MenuItem { title: (root.active-mode == 0 ? "● " : "    ") + "Quiet"; activated => { root.select-mode(0); } }
+        MenuItem { title: (root.active-mode == 1 ? "● " : "    ") + "Balanced"; activated => { root.select-mode(1); } }
+        MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + "Game"; activated => { root.select-mode(2); } }
+        MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + "Max"; activated => { root.select-mode(3); } }
         MenuSeparator { }
         MenuItem { title: "Quit"; activated => { root.quit(); } }
     }
