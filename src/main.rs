@@ -16,7 +16,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
@@ -69,6 +69,7 @@ fn status_text(state: ControlState) -> (&'static str, bool) {
         ControlState::Starting => ("Starting…", false),
         ControlState::Active => ("Fan control on", false),
         ControlState::Emergency => ("Full speed: critical temperature", true),
+        ControlState::Releasing => ("Handing fans to BIOS (up to 2 min)", false),
         ControlState::Paused => ("BIOS automatic fans", false),
         ControlState::NoAccess => ("Monitoring only", true),
         ControlState::Unavailable => ("HP BIOS interface not found", true),
@@ -114,6 +115,7 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     window.set_fan_detail(
         match (snapshot.state, snapshot.fan_target_rpm) {
             (ControlState::NoAccess, _) => "rpm · needs administrator".to_string(),
+            (ControlState::Releasing, _) => "rpm (CPU / GPU) · BIOS takes over soon".to_string(),
             (ControlState::Paused, _) => "rpm (CPU / GPU) · BIOS automatic".to_string(),
             (_, Some(target)) => format!("rpm (CPU / GPU) · target {target}"),
             _ => "rpm (CPU / GPU)".to_string(),
@@ -136,6 +138,8 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     let (width, height) = (window.get_chart_width(), window.get_chart_height());
     window.set_cpu_path(History::path(&history.cpu, width, height).into());
     window.set_gpu_path(History::path(&history.gpu, width, height).into());
+    window.set_cpu_values(ModelRc::new(VecModel::from(Vec::from(history.cpu.clone()))));
+    window.set_gpu_values(ModelRc::new(VecModel::from(Vec::from(history.gpu.clone()))));
 
     tray.set_tray_tooltip(
         format!(

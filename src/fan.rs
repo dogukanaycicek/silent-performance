@@ -14,7 +14,7 @@ const DOWN_HOLD_S: u32 = 8;
 /// The BIOS drops a manual level after about 120 s, so it is repeated well before that.
 const RESEND_S: u32 = 40;
 
-const EMERGENCY_CPU_C: f32 = 95.0;
+const EMERGENCY_CPU_C: f32 = 100.0;
 const EMERGENCY_GPU_C: f32 = 86.0;
 const EMERGENCY_SAMPLES: u32 = 3;
 const RECOVER_CPU_C: f32 = 88.0;
@@ -208,9 +208,10 @@ mod tests {
     fn emergency_needs_sustained_heat_and_recovers() {
         let mut fan = FanController::default();
         fan.tick(&GAME, Some(70.0), Some(60.0));
-        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn);
-        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn);
-        assert_eq!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn);
+        assert_ne!(fan.tick(&GAME, Some(97.0), Some(60.0)), FanCommand::MaxOn, "97 °C is below the limit");
+        assert_ne!(fan.tick(&GAME, Some(101.0), Some(60.0)), FanCommand::MaxOn);
+        assert_ne!(fan.tick(&GAME, Some(101.0), Some(60.0)), FanCommand::MaxOn);
+        assert_eq!(fan.tick(&GAME, Some(101.0), Some(60.0)), FanCommand::MaxOn);
         assert!(fan.in_emergency());
         let mut last = FanCommand::None;
         for _ in 0..RECOVER_SAMPLES {

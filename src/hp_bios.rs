@@ -7,8 +7,6 @@
 
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
-use std::thread;
-use std::time::Duration;
 
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{
@@ -180,15 +178,10 @@ impl HpBios {
         self.call_checked(CMD_FAN_LEVEL_SET, &[cpu, gpu], 0).map(|_| ())
     }
 
+    /// Full speed on/off. Switching it off returns to the previous state: a manual level stays
+    /// manual (it does not clear it), automatic stays automatic.
     pub fn set_max_fan(&self, on: bool) -> Result<()> {
         self.call_checked(CMD_MAX_FAN_SET, &[on as u8, 0, 0, 0], 0).map(|_| ())
-    }
-
-    /// Hands the fans back to BIOS automatic control right away (max fan on, then off).
-    pub fn restore_automatic(&self) -> Result<()> {
-        self.set_max_fan(true)?;
-        thread::sleep(Duration::from_millis(1500));
-        self.set_max_fan(false)
     }
 }
 
