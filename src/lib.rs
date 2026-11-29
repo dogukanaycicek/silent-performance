@@ -2,6 +2,7 @@
 //! The binary (`main.rs`) only adds the window and tray, so these modules can be unit tested
 //! without the administrator manifest the app carries.
 
+pub mod autostart;
 pub mod config;
 pub mod controller;
 pub mod fan;

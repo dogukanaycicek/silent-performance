@@ -12,12 +12,12 @@ use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, TimerMode, Ve
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use silent_performance::config::{Config, FanProfile, ProfileId};
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
-use silent_performance::{icon, log, watchdog};
+use silent_performance::{autostart, icon, log, watchdog};
 
 slint::include_modules!();
 
@@ -187,9 +187,16 @@ fn main() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new().renderer_name("software".into()).select()?;
 
     let Some(instance) = SingleInstance::acquire() else {
-        log::write("Another copy is already running; exiting");
+        // Already running: bring its window to the front instead of starting a second copy.
+        unsafe {
+            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Silent Performance")) {
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
         return Ok(());
     };
+    let start_hidden = args.iter().any(|a| a == autostart::TRAY_ARG);
     let instance = Rc::new(RefCell::new(Some(instance)));
 
     let is_admin = unsafe { IsUserAnAdmin().as_bool() };
@@ -205,6 +212,19 @@ fn main() -> Result<(), slint::PlatformError> {
     };
     let watchdog_child = Rc::new(RefCell::new(start_watchdog()));
 
+    // Keep the no-UAC launch task, the Start menu shortcut and the startup task up to date.
+    if is_admin {
+        let start_with_windows = config.borrow().start_with_windows;
+        std::thread::spawn(move || {
+            if let Err(e) = autostart::install_launcher() {
+                log::write(format!("Could not install the launcher: {e}"));
+            }
+            if let Err(e) = autostart::set_start_with_windows(start_with_windows) {
+                log::write(format!("Could not update start with Windows: {e}"));
+            }
+        });
+    }
+
     let shared = Arc::new(Mutex::new(Snapshot::default()));
     let (commands, worker) = controller::spawn(config.borrow().clone(), is_admin, shared.clone());
 
@@ -218,6 +238,7 @@ fn main() -> Result<(), slint::PlatformError> {
         window.set_active_profile(config.active.index() as i32);
         tray.set_active_profile(config.active.index() as i32);
         window.set_fan_control(config.fan_control);
+        window.set_start_with_windows(config.start_with_windows);
         apply_profile_to_ui(&window, config.active_profile());
     }
 
@@ -280,6 +301,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
             send_config();
+        }
+    });
+
+    window.on_start_with_windows_toggled({
+        let config = config.clone();
+        let dirty = dirty.clone();
+        move |enabled| {
+            config.borrow_mut().start_with_windows = enabled;
+            dirty.set(true);
+            std::thread::spawn(move || {
+                if let Err(e) = autostart::set_start_with_windows(enabled) {
+                    log::write(format!("Could not update start with Windows: {e}"));
+                }
+            });
         }
     });
 
@@ -349,7 +384,9 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     tray.show()?;
-    window.show()?;
+    if !start_hidden {
+        window.show()?;
+    }
     slint::run_event_loop_until_quit()?;
 
     let _ = commands.send(Command::Shutdown);

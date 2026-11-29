@@ -70,6 +70,8 @@ export component AppWindow inherits Window {
     property <int> hover-cpu-index: root.cpu-values.length - 1 - root.hover-seconds-ago;
     property <int> hover-gpu-index: root.gpu-values.length - 1 - root.hover-seconds-ago;
     in-out property <bool> fan-control: true;
+    in-out property <bool> start-with-windows: true;
+    callback start-with-windows-toggled(bool);
     in-out property <int> active-profile: 1;
     in-out property <float> min-rpm: 2500;
     in-out property <float> max-rpm: 4500;
@@ -203,6 +205,14 @@ export component AppWindow inherits Window {
                     text: "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed.";
                     font-size: 11px; wrap: word-wrap; color: Palette.foreground; opacity: 0.7;
                 }
+            }
+        }
+
+        HorizontalLayout {
+            Switch {
+                text: "Start with Windows (in the tray, no UAC prompt)";
+                checked <=> root.start-with-windows;
+                toggled => { root.start-with-windows-toggled(self.checked); }
             }
         }
     }

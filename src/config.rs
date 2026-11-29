@@ -78,6 +78,7 @@ fn round_100(rpm: u32) -> u32 {
 pub struct Config {
     pub active: ProfileId,
     pub fan_control: bool,
+    pub start_with_windows: bool,
     pub quiet: FanProfile,
     pub game: FanProfile,
     pub max: FanProfile,
@@ -88,6 +89,7 @@ impl Default for Config {
         Self {
             active: ProfileId::Quiet,
             fan_control: true,
+            start_with_windows: true,
             quiet: FanProfile::defaults(ProfileId::Quiet),
             game: FanProfile::defaults(ProfileId::Game),
             max: FanProfile::defaults(ProfileId::Max),
