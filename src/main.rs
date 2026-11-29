@@ -80,11 +80,19 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     window.set_cpu_temp(cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()).into());
     window.set_cpu_detail(
         format!(
-            "{} · {} load",
+            "{}{} · {} load",
+            snapshot.cpu_power.map(|p| format!("{:.0} W · ", p.socket_w)).unwrap_or_default(),
             cpu.clock_mhz.map(|c| format!("{:.2} GHz", c / 1000.0)).unwrap_or_else(|| "-- GHz".into()),
             cpu.usage_pct.map(|u| format!("{u:.0}%")).unwrap_or_else(|| "--".into()),
         )
         .into(),
+    );
+    window.set_cpu_detail2(
+        snapshot
+            .cpu_power
+            .map(|p| format!("Limits {:.0} W · {:.0} °C", p.stapm_limit_w, p.tctl_limit_c))
+            .unwrap_or_default()
+            .into(),
     );
 
     match &snapshot.gpu {

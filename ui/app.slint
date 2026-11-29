@@ -48,6 +48,7 @@ export component AppWindow inherits Window {
     in property <image> app-icon;
     in property <string> cpu-temp: "--";
     in property <string> cpu-detail;
+    in property <string> cpu-detail2;
     in property <string> gpu-temp: "--";
     in property <string> gpu-detail;
     in property <string> gpu-detail2;
@@ -117,7 +118,7 @@ export component AppWindow inherits Window {
         // Equal stretch and preferred width; card texts elide, so text length cannot force a wider card.
         HorizontalLayout {
             spacing: 8px;
-            Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-temp; detail: root.cpu-detail; }
+            Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-temp; detail: root.cpu-detail; detail2: root.cpu-detail2; }
             Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "GPU"; value: root.gpu-temp; detail: root.gpu-detail; detail2: root.gpu-detail2; }
         }
         HorizontalLayout {

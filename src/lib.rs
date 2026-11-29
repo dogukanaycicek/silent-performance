@@ -9,5 +9,7 @@ pub mod fan;
 pub mod hp_bios;
 pub mod icon;
 pub mod log;
+pub mod pawnio;
+pub mod ryzen;
 pub mod sensors;
 pub mod watchdog;

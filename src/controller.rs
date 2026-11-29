@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::fan::{FanCommand, FanController};
 use crate::hp_bios::HpBios;
 use crate::log;
+use crate::ryzen::{PowerTable, RyzenSmu};
 use crate::sensors::{CpuReading, GpuReading, MemoryReading, Sensors};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub enum ControlState {
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     pub cpu: CpuReading,
+    /// CPU power and limits from the AMD power controller (needs PawnIO and administrator rights).
+    pub cpu_power: Option<PowerTable>,
     pub gpu: Option<GpuReading>,
     pub memory: MemoryReading,
     pub fan_rpm: [Option<u32>; 2],
@@ -101,25 +104,44 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
         None
     };
     let sensors = Sensors::open();
+    let ryzen = if is_admin {
+        match RyzenSmu::open() {
+            Ok(smu) => Some(smu),
+            Err(e) => {
+                log::write(format!("CPU power controller unavailable: {e}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
     {
         let guard = FanGuard { bios: bios.as_ref(), engaged: Cell::new(false) };
-        work_loop(&mut config, is_admin, bios.as_ref(), &sensors, &guard, &shared, &commands);
+        let hardware = Hardware { bios: bios.as_ref(), ryzen: ryzen.as_ref(), sensors: &sensors };
+        work_loop(&mut config, is_admin, &hardware, &guard, &shared, &commands);
         // `guard` drops here (also during a panic) and restores automatic fans if needed.
     }
+    drop(ryzen);
     drop(sensors);
     drop(bios);
     unsafe { CoUninitialize() };
 }
 
+struct Hardware<'a> {
+    bios: Option<&'a HpBios>,
+    ryzen: Option<&'a RyzenSmu>,
+    sensors: &'a Sensors,
+}
+
 fn work_loop(
     config: &mut Config,
     is_admin: bool,
-    bios: Option<&HpBios>,
-    sensors: &Sensors,
+    hardware: &Hardware,
     guard: &FanGuard,
     shared: &Arc<Mutex<Snapshot>>,
     commands: &Receiver<Command>,
 ) {
+    let Hardware { bios, ryzen, sensors } = *hardware;
     let mut fan = FanController::default();
     let mut next_tick = Instant::now();
     loop {
@@ -140,7 +162,12 @@ fn work_loop(
             next_tick = Instant::now() + Duration::from_secs(1);
         }
 
-        let cpu = sensors.cpu();
+        let mut cpu = sensors.cpu();
+        // Prefer the CPU's own sensor (Tctl) over the ACPI thermal zone when PawnIO is available.
+        if let Some(tctl) = ryzen.and_then(RyzenSmu::tctl_c) {
+            cpu.temp_c = Some(tctl);
+        }
+        let cpu_power = ryzen.and_then(RyzenSmu::power_table);
         let gpu = sensors.gpu();
         let memory = sensors.memory();
         let fan_rpm = match bios {
@@ -184,7 +211,7 @@ fn work_loop(
 
         let fan_target_rpm = matches!(state, ControlState::Active | ControlState::Emergency).then(|| fan.target_rpm());
         if let Ok(mut snapshot) = shared.lock() {
-            *snapshot = Snapshot { cpu, gpu, memory, fan_rpm, fan_target_rpm, state };
+            *snapshot = Snapshot { cpu, cpu_power, gpu, memory, fan_rpm, fan_target_rpm, state };
         }
     }
 }
