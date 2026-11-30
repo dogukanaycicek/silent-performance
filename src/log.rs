@@ -9,7 +9,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 const MAX_BYTES: u64 = 512 * 1024;
 
 fn path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("SilentPerformance").join("app.log"))
+    crate::paths::local_dir().map(|dir| dir.join("app.log"))
 }
 
 pub fn write(message: impl AsRef<str>) {
@@ -26,7 +26,12 @@ pub fn write(message: impl AsRef<str>) {
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
         message.as_ref()
     );
+    let is_new = !path.exists();
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
+        if is_new {
+            // UTF-8 byte order mark, so Windows tools show "°C" correctly.
+            let _ = file.write_all(b"\xEF\xBB\xBF");
+        }
         let _ = file.write_all(line.as_bytes());
     }
 }

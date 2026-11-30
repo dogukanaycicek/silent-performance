@@ -40,4 +40,10 @@ pub fn run(parent_pid: u32) {
         }
         CoUninitialize();
     }
+    // A GPU clock limit would otherwise stay until the driver restarts.
+    if let Ok(nvml) = nvml_wrapper::Nvml::init() {
+        if let Ok(mut device) = nvml.device_by_index(0) {
+            let _ = device.reset_gpu_locked_clocks();
+        }
+    }
 }

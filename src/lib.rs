@@ -2,11 +2,18 @@
 //! The binary (`main.rs`) only adds the window and tray, so these modules can be unit tested
 //! without the administrator manifest the app carries.
 
+pub mod autostart;
 pub mod config;
 pub mod controller;
 pub mod fan;
+pub mod gpu_limit;
+pub mod gpu_power;
 pub mod hp_bios;
 pub mod icon;
 pub mod log;
+pub mod paths;
+pub mod pawnio;
+pub mod power;
+pub mod ryzen;
 pub mod sensors;
 pub mod watchdog;
