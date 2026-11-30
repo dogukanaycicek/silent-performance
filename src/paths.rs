@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use windows::Win32::Security::Authentication::Identity::{GetUserNameExW, NameSamCompatible};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
-    FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    FOLDERID_LocalAppData, FOLDERID_ProgramData, FOLDERID_Programs, FOLDERID_RoamingAppData, KF_FLAG_DEFAULT,
+    SHGetKnownFolderPath,
 };
 use windows::core::{GUID, PWSTR};
 
@@ -29,6 +30,11 @@ pub fn settings_dir() -> Option<PathBuf> {
 /// `%LOCALAPPDATA%\SilentPerformance` (log, temporary files).
 pub fn local_dir() -> Option<PathBuf> {
     known_folder(&FOLDERID_LocalAppData).map(|p| p.join(APP_FOLDER))
+}
+
+/// `C:\ProgramData` (where game launchers keep their install lists).
+pub fn program_data() -> Option<PathBuf> {
+    known_folder(&FOLDERID_ProgramData)
 }
 
 /// The current user's Start menu "Programs" folder.
