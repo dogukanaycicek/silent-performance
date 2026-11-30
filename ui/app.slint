@@ -1,8 +1,18 @@
-import { Button, LineEdit, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ListView, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
 
 export struct ProfileItem {
     id: string,
     name: string,
+}
+
+export struct GameItem {
+    path: string,
+    name: string,
+    // 0 = the last profile used in Game mode, otherwise 1 + index into the profile list.
+    profile-index: int,
+    not-a-game: bool,
+    manual: bool,
+    running: bool,
 }
 
 component Card inherits Rectangle {
@@ -134,6 +144,18 @@ export component AppWindow inherits Window {
     callback fan-control-toggled(bool);
     callback start-with-windows-toggled(bool);
     callback restart-as-admin();
+
+    // Games found in the library folders and added by hand.
+    in property <[GameItem]> games;
+    in property <[string]> game-profile-choices;
+    in property <string> game-status: "No game running";
+    callback game-profile-chosen(string, int);
+    callback game-not-a-game(string, bool);
+    callback add-game();
+    callback remove-game(string);
+    callback refresh-games();
+    // Shortcuts another program already uses, if any.
+    in property <string> shortcut-problem;
 
     function send-performance() {
         root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock);
@@ -372,6 +394,63 @@ export component AppWindow inherits Window {
             }
 
             Tab {
+                title: "Games";
+                VerticalLayout {
+                    padding-top: 8px;
+                    spacing: 8px;
+                    Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: root.game-status; font-weight: 500; color: Palette.foreground; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+                                Button { text: "Add game…"; clicked => { root.add-game(); } }
+                                Button { text: "Refresh"; clicked => { root.refresh-games(); } }
+                            }
+                            Hint { text: "Games in Steam, Epic, GOG and Xbox app folders are found automatically. When a game starts, the app switches to its profile; the profile you pick while it runs is remembered for it. When the game closes, the app goes back to the profile from before."; }
+                        }
+                    }
+                    Panel {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                        padding: 4px;
+                        ListView {
+                            for game in root.games: HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-top: 4px;
+                                padding-bottom: 4px;
+                                spacing: 8px;
+                                Text {
+                                    text: game.running ? "● " + game.name : game.name;
+                                    font-weight: game.running ? 600 : 400;
+                                    color: Palette.foreground;
+                                    opacity: game.not-a-game ? 0.5 : 1;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                }
+                                if !game.not-a-game: ComboBox {
+                                    width: 190px;
+                                    model: root.game-profile-choices;
+                                    current-index: game.profile-index;
+                                    selected => { root.game-profile-chosen(game.path, self.current-index); }
+                                }
+                                if game.manual: Button { text: "Remove"; clicked => { root.remove-game(game.path); } }
+                                if !game.manual: Button {
+                                    text: game.not-a-game ? "It's a game" : "Not a game";
+                                    clicked => { root.game-not-a-game(game.path, !game.not-a-game); }
+                                }
+                            }
+                        }
+                        }
+                    }
+                }
+            }
+
+            Tab {
                 title: "Settings";
                 VerticalLayout {
                     padding-top: 8px;
@@ -388,6 +467,16 @@ export component AppWindow inherits Window {
                             Hint { text: "Open the app any time from the Start menu (\"Silent Performance\") without a UAC prompt."; }
                         }
                     }
+                    Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Text { text: "Shortcuts (also while gaming)"; font-weight: 500; color: Palette.foreground; }
+                            Hint { text: "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max · Ctrl+Shift+M: overlay mode buttons (click one, or press again to go back to the game)."; }
+                            Hint { text: root.shortcut-problem; visible: root.shortcut-problem != ""; color: #e0a040; }
+                            Hint { text: "The overlay shows over games in windowed and borderless mode, not in exclusive full screen."; }
+                        }
+                    }
                     Rectangle { }
                 }
             }
@@ -399,11 +488,13 @@ export component AppTray inherits SystemTrayIcon {
     in property <image> tray-icon;
     in property <string> tray-tooltip: "Silent Performance";
     in property <int> active-mode: 1;
+    in property <bool> overlay-on;
     icon: root.tray-icon;
     tooltip: root.tray-tooltip;
 
     callback show-window();
     callback select-mode(int);
+    callback toggle-overlay();
     callback quit();
 
     clicked => { root.show-window(); }
@@ -415,6 +506,8 @@ export component AppTray inherits SystemTrayIcon {
         MenuItem { title: (root.active-mode == 1 ? "● " : "    ") + "Balanced"; activated => { root.select-mode(1); } }
         MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + "Game"; activated => { root.select-mode(2); } }
         MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + "Max"; activated => { root.select-mode(3); } }
+        MenuSeparator { }
+        MenuItem { title: (root.overlay-on ? "✓ " : "    ") + "Overlay (Ctrl+Shift+O)"; activated => { root.toggle-overlay(); } }
         MenuSeparator { }
         MenuItem { title: "Quit"; activated => { root.quit(); } }
     }

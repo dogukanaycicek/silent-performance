@@ -8,16 +8,31 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use slint::{CloseRequestResponse, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+};
 use windows::Win32::System::Threading::CreateMutexW;
-use windows::Win32::UI::Shell::{IsUserAnAdmin, ShellExecuteW};
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow};
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IsUserAnAdmin, SIGDN_FILESYSPATH, ShellExecuteW};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use silent_performance::config::{BiosMode, Config, FanProfile, Mode, PerformanceProfile, Profile};
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
+use silent_performance::fps::FpsCounter;
+use silent_performance::games::{self, Game, GameEvent, GameIndex, GameTracker, ProcessWatcher};
+use silent_performance::hotkeys::{self, Hotkey};
+use silent_performance::overlay::{Overlay, OverlayContent};
 use silent_performance::{autostart, icon, log, power, watchdog};
+
+thread_local! {
+    /// Runs shortcut presses on the UI thread (the shortcut thread only sends the key over).
+    static HOTKEY_HANDLER: RefCell<Option<Rc<dyn Fn(Hotkey)>>> = const { RefCell::new(None) };
+}
 
 slint::include_modules!();
 
@@ -243,6 +258,112 @@ fn restart_as_admin() -> bool {
     result.0 as isize > 32
 }
 
+/// Asks for a program file (the "Add game…" button). `None` when cancelled.
+fn pick_program() -> Option<String> {
+    unsafe {
+        // The UI thread already has COM; this only makes sure.
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe") }];
+        dialog.SetFileTypes(&filters).ok()?;
+        dialog.SetTitle(w!("Add a game")).ok()?;
+        let owner = FindWindowW(PCWSTR::null(), w!("Silent Performance")).ok();
+        dialog.Show(owner).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0 as *const _));
+        text
+    }
+}
+
+/// Process id of the window in front (the game while playing).
+fn foreground_pid() -> u32 {
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+    }
+    pid
+}
+
+/// What the overlay shows: the active profile, then CPU, GPU and fans (and FPS when known).
+fn overlay_content(snapshot: &Snapshot, config: &Config, fps: Option<f32>) -> OverlayContent {
+    let active = config.active_profile();
+    let mut lines = Vec::new();
+    if let Some(fps) = fps {
+        lines.push(format!("FPS {fps:.0}"));
+    }
+    let cpu = snapshot.cpu;
+    lines.push(format!(
+        "CPU {} · {}",
+        cpu.temp_c.map_or_else(|| "--".to_string(), |t| format!("{t:.0} °C")),
+        cpu.usage_pct.map_or_else(|| "--".to_string(), |u| format!("{u:.0}%")),
+    ));
+    lines.push(match &snapshot.gpu {
+        Some(gpu) if gpu.asleep => "GPU asleep".to_string(),
+        Some(gpu) => format!("GPU {:.0} °C · {}% · {:.0} W", gpu.temp_c, gpu.usage_pct, gpu.power_w),
+        None => "GPU --".to_string(),
+    });
+    lines.push(match snapshot.fan_rpm {
+        [Some(cpu), Some(gpu)] => format!("Fans {cpu} / {gpu} rpm"),
+        [Some(rpm), None] | [None, Some(rpm)] => format!("Fans {rpm} rpm"),
+        [None, None] => "Fans --".to_string(),
+    });
+    OverlayContent {
+        title: display_name(active),
+        lines,
+        active_mode: active.mode.index(),
+        click_hint: format!("{}: back to the game", hotkeys::describe(Hotkey::ToggleOverlayClicks)),
+    }
+}
+
+/// The game being played and the profile to go back to when it closes.
+struct GameSession {
+    path: String,
+    name: String,
+    previous: String,
+}
+
+/// Library games plus the ones added by hand.
+fn build_index(library: &[Game], config: &Config) -> GameIndex {
+    let manual = config
+        .games
+        .iter()
+        .filter(|g| g.manual)
+        .map(|g| Game { path: g.path.clone(), name: g.name.clone(), manual: true });
+    GameIndex::new(library.iter().cloned().chain(manual))
+}
+
+/// Profile choices for a game: Game mode's last profile first, then every profile.
+fn game_profile_choices(config: &Config) -> Vec<SharedString> {
+    std::iter::once(SharedString::from("Game mode (last used)"))
+        .chain(config.profiles.iter().map(|p| display_name(p).into()))
+        .collect()
+}
+
+/// Rows of the Games tab: games first, programs marked as not a game at the end.
+fn games_model(config: &Config, index: &GameIndex, playing: Option<&str>) -> Vec<GameItem> {
+    let mut items: Vec<GameItem> = index
+        .games()
+        .map(|g| {
+            let profile_index = config
+                .game_setting(&g.path)
+                .and_then(|s| s.profile.as_deref())
+                .and_then(|id| config.profiles.iter().position(|p| p.id == id))
+                .map_or(0, |i| i as i32 + 1);
+            GameItem {
+                path: g.path.clone().into(),
+                name: g.name.clone().into(),
+                profile_index,
+                not_a_game: config.is_not_a_game(&g.path),
+                manual: g.manual,
+                running: playing == Some(games::normalize(&g.path).as_str()),
+            }
+        })
+        .collect();
+    items.sort_by_key(|g| (g.not_a_game, g.name.to_lowercase()));
+    items
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(watchdog::ARG) {
@@ -336,18 +457,213 @@ fn main() -> Result<(), slint::PlatformError> {
         })
     };
 
-    // Switch to a profile and remember it for the current power source and its mode.
+    // Games: found in the library folders at start (and on Refresh), plus the ones added by hand.
+    let library = Rc::new(RefCell::new(games::scan_libraries()));
+    log::write(format!("Found {} programs in game library folders", library.borrow().len()));
+    let game_index = Rc::new(RefCell::new(build_index(&library.borrow(), &config.borrow())));
+    let session: Rc<RefCell<Option<GameSession>>> = Rc::new(RefCell::new(None));
+    let tracker = Rc::new(RefCell::new(GameTracker::default()));
+
+    let refresh_games: Rc<dyn Fn()> = {
+        let config = config.clone();
+        let game_index = game_index.clone();
+        let session = session.clone();
+        let window_weak = window.as_weak();
+        Rc::new(move || {
+            let Some(window) = window_weak.upgrade() else { return };
+            let config = config.borrow();
+            let session = session.borrow();
+            let playing = session.as_ref().map(|s| games::normalize(&s.path));
+            window.set_game_profile_choices(ModelRc::new(VecModel::from(game_profile_choices(&config))));
+            window.set_games(ModelRc::new(VecModel::from(games_model(&config, &game_index.borrow(), playing.as_deref()))));
+            window.set_game_status(
+                match session.as_ref() {
+                    Some(s) => format!("Playing {} · {}", s.name, display_name(config.active_profile())),
+                    None => "No game running".to_string(),
+                }
+                .into(),
+            );
+        })
+    };
+    refresh_games();
+
+    // Switch to a profile the user chose. Normally it is remembered for the current power source
+    // and its mode; while a game runs it is remembered for that game instead.
     let select: Rc<dyn Fn(String)> = {
         let config = config.clone();
         let on_battery = on_battery.clone();
+        let session = session.clone();
         let refresh = refresh.clone();
+        let refresh_games = refresh_games.clone();
         let send_config = send_config.clone();
         Rc::new(move |id: String| {
-            config.borrow_mut().select(&id, on_battery.get().unwrap_or(false));
+            match session.borrow().as_ref() {
+                Some(game) => {
+                    let mut config = config.borrow_mut();
+                    config.activate(&id, true);
+                    config.set_game_profile(&game.path, &game.name, Some(id.clone()));
+                    log::write(format!("{} will use {id} from now on", game.name));
+                }
+                None => config.borrow_mut().select(&id, on_battery.get().unwrap_or(false)),
+            }
             refresh();
+            refresh_games();
             send_config();
         })
     };
+
+    // A game started: switch to its profile. It closed: go back to the profile from before.
+    let game_event: Rc<dyn Fn(GameEvent)> = {
+        let config = config.clone();
+        let on_battery = on_battery.clone();
+        let game_index = game_index.clone();
+        let session = session.clone();
+        let refresh = refresh.clone();
+        let refresh_games = refresh_games.clone();
+        let send_config = send_config.clone();
+        Rc::new(move |event| {
+            match event {
+                GameEvent::Started(key) => {
+                    let game = game_index.borrow().games().find(|g| games::normalize(&g.path) == key).cloned();
+                    let Some(game) = game else { return };
+                    let previous = config.borrow().active.clone();
+                    let Some(target) = config.borrow().profile_for_game(&game.path) else { return };
+                    config.borrow_mut().activate(&target, false);
+                    log::write(format!("Game started: {}, switching to {target}", game.name));
+                    *session.borrow_mut() = Some(GameSession { path: game.path, name: game.name, previous });
+                }
+                GameEvent::Ended(_) => {
+                    let Some(game) = session.borrow_mut().take() else { return };
+                    let battery = on_battery.get().unwrap_or(false);
+                    let back = {
+                        let config = config.borrow();
+                        if config.profile(&game.previous).is_some() { game.previous } else { config.profile_for_power(battery) }
+                    };
+                    config.borrow_mut().select(&back, battery);
+                    log::write(format!("Game closed: {}, back to {back}", game.name));
+                }
+            }
+            refresh();
+            refresh_games();
+            send_config();
+        })
+    };
+
+    let game_name = {
+        let game_index = game_index.clone();
+        move |path: &str| -> String {
+            let key = games::normalize(path);
+            game_index
+                .borrow()
+                .games()
+                .find(|g| games::normalize(&g.path) == key)
+                .map_or_else(|| path.to_string(), |g| g.name.clone())
+        }
+    };
+
+    window.on_game_profile_chosen({
+        let config = config.clone();
+        let session = session.clone();
+        let refresh = refresh.clone();
+        let refresh_games = refresh_games.clone();
+        let send_config = send_config.clone();
+        let game_name = game_name.clone();
+        move |path, index| {
+            let path = path.to_string();
+            let profile = usize::try_from(index - 1).ok().and_then(|i| config.borrow().profiles.get(i).map(|p| p.id.clone()));
+            config.borrow_mut().set_game_profile(&path, &game_name(&path), profile);
+            // The game is running: switch to its new profile right away.
+            let running = session.borrow().as_ref().is_some_and(|s| games::normalize(&s.path) == games::normalize(&path));
+            if running {
+                let target = config.borrow().profile_for_game(&path);
+                if let Some(target) = target {
+                    config.borrow_mut().activate(&target, false);
+                    refresh();
+                }
+            }
+            refresh_games();
+            send_config();
+        }
+    });
+
+    window.on_game_not_a_game({
+        let config = config.clone();
+        let tracker = tracker.clone();
+        let game_event = game_event.clone();
+        let refresh_games = refresh_games.clone();
+        let dirty = dirty.clone();
+        let game_name = game_name.clone();
+        move |path, not_a_game| {
+            let path = path.to_string();
+            config.borrow_mut().set_not_a_game(&path, &game_name(&path), not_a_game);
+            log::write(format!("{} marked as {}", game_name(&path), if not_a_game { "not a game" } else { "a game" }));
+            dirty.set(true);
+            // It is running as the current game: go back to the profile from before now.
+            let following = tracker.borrow().active() == Some(games::normalize(&path).as_str());
+            if not_a_game && following {
+                let event = tracker.borrow_mut().end_now();
+                if let Some(event) = event {
+                    game_event(event);
+                }
+            }
+            refresh_games();
+        }
+    });
+
+    window.on_add_game({
+        let config = config.clone();
+        let library = library.clone();
+        let game_index = game_index.clone();
+        let refresh_games = refresh_games.clone();
+        let dirty = dirty.clone();
+        move || {
+            let Some(program) = pick_program() else { return };
+            let name = std::path::Path::new(&program)
+                .file_stem()
+                .map_or_else(|| program.clone(), |s| s.to_string_lossy().into_owned());
+            config.borrow_mut().add_manual_game(&program, &name);
+            *game_index.borrow_mut() = build_index(&library.borrow(), &config.borrow());
+            log::write(format!("Game added by hand: {program}"));
+            dirty.set(true);
+            refresh_games();
+        }
+    });
+
+    window.on_remove_game({
+        let config = config.clone();
+        let library = library.clone();
+        let game_index = game_index.clone();
+        let tracker = tracker.clone();
+        let game_event = game_event.clone();
+        let refresh_games = refresh_games.clone();
+        let dirty = dirty.clone();
+        move |path| {
+            let path = path.to_string();
+            config.borrow_mut().remove_manual_game(&path);
+            *game_index.borrow_mut() = build_index(&library.borrow(), &config.borrow());
+            dirty.set(true);
+            let following = tracker.borrow().active() == Some(games::normalize(&path).as_str());
+            if following {
+                let event = tracker.borrow_mut().end_now();
+                if let Some(event) = event {
+                    game_event(event);
+                }
+            }
+            refresh_games();
+        }
+    });
+
+    window.on_refresh_games({
+        let config = config.clone();
+        let library = library.clone();
+        let game_index = game_index.clone();
+        let refresh_games = refresh_games.clone();
+        move || {
+            *library.borrow_mut() = games::scan_libraries();
+            *game_index.borrow_mut() = build_index(&library.borrow(), &config.borrow());
+            refresh_games();
+        }
+    });
 
     let select_mode: Rc<dyn Fn(i32)> = {
         let config = config.clone();
@@ -521,37 +837,205 @@ fn main() -> Result<(), slint::PlatformError> {
     // Closing the window keeps the app running in the tray.
     window.window().on_close_requested(|| CloseRequestResponse::HideWindow);
 
+    // In-game overlay. Its mode buttons run after the click is handled, never inside it.
+    // `shown_for_clicks`: the overlay was off and only opened to pick a mode.
+    let shown_for_clicks = Rc::new(Cell::new(false));
+    let overlay: Option<Rc<Overlay>> = {
+        let select_mode = select_mode.clone();
+        let shown_for_clicks = shown_for_clicks.clone();
+        let created = Overlay::create(move |mode| {
+            let select_mode = select_mode.clone();
+            let shown_for_clicks = shown_for_clicks.clone();
+            Timer::single_shot(Duration::ZERO, move || {
+                select_mode(mode);
+                shown_for_clicks.set(false);
+            });
+        });
+        created.map_err(|e| log::write(format!("Could not create the overlay: {e}"))).ok().map(Rc::new)
+    };
+    // Hide again an overlay that was only opened for its mode buttons.
+    let hide_if_only_for_clicks: Rc<dyn Fn()> = {
+        let overlay = overlay.clone();
+        let shown_for_clicks = shown_for_clicks.clone();
+        let config = config.clone();
+        Rc::new(move || {
+            if let Some(overlay) = &overlay {
+                if !shown_for_clicks.get() && !overlay.is_clickable() && !config.borrow().overlay && overlay.is_visible() {
+                    overlay.set_visible(false);
+                }
+            }
+        })
+    };
+
+    let set_overlay: Rc<dyn Fn(bool)> = {
+        let config = config.clone();
+        let overlay = overlay.clone();
+        let tray_weak = tray.as_weak();
+        let dirty = dirty.clone();
+        Rc::new(move |on| {
+            config.borrow_mut().overlay = on;
+            dirty.set(true);
+            if let Some(overlay) = &overlay {
+                overlay.set_visible(on);
+            }
+            if let Some(tray) = tray_weak.upgrade() {
+                tray.set_overlay_on(on);
+            }
+        })
+    };
+    tray.set_overlay_on(config.borrow().overlay);
+    if let (true, Some(overlay)) = (config.borrow().overlay, &overlay) {
+        overlay.set_visible(true);
+    }
+    tray.on_toggle_overlay({
+        let config = config.clone();
+        let set_overlay = set_overlay.clone();
+        move || {
+            let on = !config.borrow().overlay;
+            set_overlay(on);
+        }
+    });
+
+    // Shortcuts, also while a game has the focus.
+    let on_hotkey: Rc<dyn Fn(Hotkey)> = {
+        let config = config.clone();
+        let overlay = overlay.clone();
+        let set_overlay = set_overlay.clone();
+        let select_mode = select_mode.clone();
+        let shown_for_clicks = shown_for_clicks.clone();
+        Rc::new(move |key| match key {
+            Hotkey::ToggleOverlay => {
+                let on = !config.borrow().overlay;
+                set_overlay(on);
+            }
+            Hotkey::ToggleOverlayClicks => {
+                if let Some(overlay) = &overlay {
+                    let clickable = !overlay.is_clickable();
+                    if clickable {
+                        shown_for_clicks.set(!overlay.is_visible());
+                        overlay.set_clickable(true);
+                    } else {
+                        overlay.set_clickable(false);
+                        if shown_for_clicks.replace(false) {
+                            overlay.set_visible(false);
+                        }
+                    }
+                }
+            }
+            Hotkey::Mode(index) => select_mode(index),
+        })
+    };
+    HOTKEY_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_hotkey));
+    let hotkey_failures = hotkeys::spawn(|key| {
+        let _ = slint::invoke_from_event_loop(move || {
+            let handler = HOTKEY_HANDLER.with(|handler| handler.borrow().clone());
+            if let Some(handler) = handler {
+                handler(key);
+            }
+        });
+    });
+    if let Ok(failed) = hotkey_failures.recv_timeout(Duration::from_secs(2)) {
+        if !failed.is_empty() {
+            log::write(format!("Shortcuts already used by another program: {}", failed.join(", ")));
+            window.set_shortcut_problem(format!("Already used by another program, so they do nothing: {}", failed.join(", ")).into());
+        }
+    }
+
     let history = Rc::new(RefCell::new(History::default()));
+    let watcher = RefCell::new(ProcessWatcher::default());
+    let ticks = Cell::new(0u32);
+    // Frame counter: runs only while the overlay is shown. `fps_pid`: the last program in front
+    // other than this app (the overlay takes the focus in click mode).
+    let fps_counter: RefCell<Option<FpsCounter>> = RefCell::new(None);
+    let fps_unavailable = Cell::new(!is_admin);
+    let fps_pid = Cell::new(0u32);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(1), {
         let window_weak = window.as_weak();
         let tray_weak = tray.as_weak();
         let config = config.clone();
         let select = select.clone();
+        let session = session.clone();
+        let overlay = overlay.clone();
         move || {
             let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
+            if let Some(overlay) = overlay.as_ref().filter(|o| o.is_visible()) {
+                if fps_counter.borrow().is_none() && !fps_unavailable.get() {
+                    match FpsCounter::start() {
+                        Ok(counter) => *fps_counter.borrow_mut() = Some(counter),
+                        Err(e) => {
+                            log::write(format!("FPS not available: {e}"));
+                            fps_unavailable.set(true);
+                        }
+                    }
+                }
+                let pid = foreground_pid();
+                if pid != 0 && pid != std::process::id() {
+                    fps_pid.set(pid);
+                }
+                let fps = fps_counter.borrow_mut().as_mut().and_then(|counter| counter.read(fps_pid.get()));
+                overlay.update(overlay_content(&snapshot, &config.borrow(), fps));
+            } else if fps_counter.borrow().is_some() {
+                // Overlay hidden: stop counting frames.
+                *fps_counter.borrow_mut() = None;
+            }
+            hide_if_only_for_clicks();
             if let (Some(window), Some(tray)) = (window_weak.upgrade(), tray_weak.upgrade()) {
                 update_ui(&window, &tray, &snapshot, &mut history.borrow_mut());
 
-                // Charger plugged in or pulled out: switch to the profile remembered for it.
+                // Charger plugged in or pulled out: switch to the profile remembered for it
+                // (during a game: when the game closes).
                 if let Some(source) = power::power_source() {
-                    window.set_power_text(match (source.on_battery, source.battery_percent) {
-                        (true, Some(percent)) => format!("On battery · {percent}%").into(),
-                        (true, None) => "On battery".into(),
-                        (false, _) => "Plugged in".into(),
+                    let power_text = match (source.on_battery, source.battery_percent) {
+                        (true, Some(percent)) => format!("On battery · {percent}%"),
+                        (true, None) => "On battery".to_string(),
+                        (false, _) => "Plugged in".to_string(),
+                    };
+                    window.set_power_text(match session.borrow().as_ref() {
+                        Some(game) => format!("{power_text} · {}", game.name).into(),
+                        None => power_text.into(),
                     });
                     if on_battery.get() != Some(source.on_battery) {
                         let first_reading = on_battery.get().is_none();
                         on_battery.set(Some(source.on_battery));
                         if !first_reading {
                             let id = config.borrow().profile_for_power(source.on_battery);
-                            log::write(format!(
-                                "{}: switching to {id}",
-                                if source.on_battery { "Charger unplugged" } else { "Charger plugged in" }
-                            ));
-                            select(id);
+                            let change = if source.on_battery { "Charger unplugged" } else { "Charger plugged in" };
+                            let in_game = session.borrow().is_some();
+                            if in_game {
+                                log::write(format!("{change}: {id} after the game"));
+                                if let Some(game) = session.borrow_mut().as_mut() {
+                                    game.previous = id;
+                                }
+                            } else {
+                                log::write(format!("{change}: switching to {id}"));
+                                select(id);
+                            }
                         }
                     }
+                }
+            }
+
+            // Look for a running game every 2 seconds.
+            ticks.set(ticks.get().wrapping_add(1));
+            if ticks.get() % 2 == 0 {
+                let programs = watcher.borrow_mut().running();
+                let running: Vec<String> = {
+                    let index = game_index.borrow();
+                    let config = config.borrow();
+                    let mut keys: Vec<String> = programs
+                        .iter()
+                        .filter_map(|program| index.game_of(program))
+                        .filter(|game| !config.is_not_a_game(&game.path))
+                        .map(|game| games::normalize(&game.path))
+                        .collect();
+                    keys.sort();
+                    keys.dedup();
+                    keys
+                };
+                let event = tracker.borrow_mut().tick(&running);
+                if let Some(event) = event {
+                    game_event(event);
                 }
             }
             if dirty.replace(false) {

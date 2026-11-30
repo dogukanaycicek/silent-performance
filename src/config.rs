@@ -237,6 +237,23 @@ pub fn builtin_profiles() -> Vec<Profile> {
     ]
 }
 
+/// What the user set for one game: keyed by its install folder (library games) or program file
+/// (games added by hand). Games without any setting are not stored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameSetting {
+    pub path: String,
+    pub name: String,
+    /// Profile to use while the game runs; `None` means the last profile used in Game mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Set when the user said whether this is a game; `None` keeps the default for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_a_game: Option<bool>,
+    /// Added by hand (not found in a game library).
+    #[serde(default)]
+    pub manual: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -250,6 +267,10 @@ pub struct Config {
     /// Last profile chosen in each mode, keyed by mode name.
     pub last_in_mode: BTreeMap<String, String>,
     pub profiles: Vec<Profile>,
+    /// Per-game settings (profile to use, not a game, added by hand).
+    pub games: Vec<GameSetting>,
+    /// The in-game overlay is shown.
+    pub overlay: bool,
 }
 
 impl Default for Config {
@@ -262,6 +283,8 @@ impl Default for Config {
             last_battery: None,
             last_in_mode: BTreeMap::new(),
             profiles: builtin_profiles(),
+            games: Vec::new(),
+            overlay: false,
         }
     }
 }
@@ -294,6 +317,17 @@ impl Config {
             self.last_plugged = Some(id.into());
         }
         self.last_in_mode.insert(mode.key().into(), id.into());
+    }
+
+    /// Makes `id` the active profile while a game runs: the power-source choices are left alone,
+    /// so the app returns to them when the game ends. `remember_in_mode` also makes it the last
+    /// profile of its mode (for choices the user made).
+    pub fn activate(&mut self, id: &str, remember_in_mode: bool) {
+        let Some(mode) = self.profile(id).map(|p| p.mode) else { return };
+        self.active = id.into();
+        if remember_in_mode {
+            self.last_in_mode.insert(mode.key().into(), id.into());
+        }
     }
 
     /// The profile to use for a mode: the last one chosen there, else its first profile.
@@ -347,7 +381,78 @@ impl Config {
             }
         }
         self.last_in_mode.retain(|_, v| v != id);
+        for game in &mut self.games {
+            if game.profile.as_deref() == Some(id) {
+                game.profile = None;
+            }
+        }
+        self.prune_games();
         self.profile_for_mode(mode)
+    }
+
+    // --- Games ---
+
+    pub fn game_setting(&self, path: &str) -> Option<&GameSetting> {
+        let key = crate::games::normalize(path);
+        self.games.iter().find(|g| crate::games::normalize(&g.path) == key)
+    }
+
+    fn game_setting_mut(&mut self, path: &str, name: &str) -> &mut GameSetting {
+        let key = crate::games::normalize(path);
+        let index = match self.games.iter().position(|g| crate::games::normalize(&g.path) == key) {
+            Some(index) => index,
+            None => {
+                self.games.push(GameSetting { path: path.into(), name: name.into(), profile: None, not_a_game: None, manual: false });
+                self.games.len() - 1
+            }
+        };
+        &mut self.games[index]
+    }
+
+    /// Drops game entries that no longer hold any setting.
+    fn prune_games(&mut self) {
+        self.games.retain(|g| g.manual || g.profile.is_some() || g.not_a_game.is_some());
+    }
+
+    /// Profile to use while the game runs (`None`: the last one used in Game mode).
+    pub fn set_game_profile(&mut self, path: &str, name: &str, profile: Option<String>) {
+        let profile = profile.filter(|id| self.profile(id).is_some());
+        self.game_setting_mut(path, name).profile = profile;
+        self.prune_games();
+    }
+
+    /// Marks a program as not a game (it never switches profiles) or as a game again.
+    pub fn set_not_a_game(&mut self, path: &str, name: &str, not_a_game: bool) {
+        let manual = self.game_setting(path).is_some_and(|g| g.manual);
+        let default = !manual && crate::games::not_a_game_by_default(path);
+        // Store it only when it differs from the default, so the default can still change later.
+        self.game_setting_mut(path, name).not_a_game = (not_a_game != default).then_some(not_a_game);
+        self.prune_games();
+    }
+
+    pub fn is_not_a_game(&self, path: &str) -> bool {
+        let setting = self.game_setting(path);
+        setting
+            .and_then(|g| g.not_a_game)
+            .unwrap_or_else(|| !setting.is_some_and(|g| g.manual) && crate::games::not_a_game_by_default(path))
+    }
+
+    /// Adds a program by hand; it counts as a game wherever it is installed.
+    pub fn add_manual_game(&mut self, program: &str, name: &str) {
+        self.game_setting_mut(program, name).manual = true;
+    }
+
+    pub fn remove_manual_game(&mut self, program: &str) {
+        let key = crate::games::normalize(program);
+        self.games.retain(|g| !(g.manual && crate::games::normalize(&g.path) == key));
+    }
+
+    /// The profile to use while a game runs: its own one, else the last one used in Game mode.
+    pub fn profile_for_game(&self, path: &str) -> Option<String> {
+        self.game_setting(path)
+            .and_then(|g| g.profile.clone())
+            .filter(|id| self.profile(id).is_some())
+            .or_else(|| self.profile_for_mode(Mode::Game))
     }
 
     /// Restores a built-in profile's default values.
@@ -514,9 +619,63 @@ mod tests {
     }
 
     #[test]
+    fn games_use_their_own_profile_or_game_mode() {
+        let mut c = Config::default();
+        let cyberpunk = r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077";
+        c.select("game-gpu", false);
+        assert_eq!(c.profile_for_game(cyberpunk).as_deref(), Some("game-gpu"), "last used in Game mode");
+        c.set_game_profile(cyberpunk, "Cyberpunk 2077", Some("max".into()));
+        assert_eq!(c.profile_for_game(&cyberpunk.to_uppercase()).as_deref(), Some("max"), "paths compare case-insensitively");
+        c.set_game_profile(cyberpunk, "Cyberpunk 2077", None);
+        assert!(c.games.is_empty(), "an entry without settings is not kept");
+
+        let id = c.add_custom("game-cpu", "CS2").unwrap();
+        c.set_game_profile(cyberpunk, "Cyberpunk 2077", Some(id.clone()));
+        c.delete_custom(&id);
+        assert_eq!(c.profile_for_game(cyberpunk).as_deref(), Some("game-gpu"), "deleted profile falls back");
+    }
+
+    #[test]
+    fn not_a_game_defaults_and_overrides() {
+        let mut c = Config::default();
+        let lossless = r"C:\Program Files (x86)\Steam\steamapps\common\Lossless Scaling";
+        let game = r"C:\Program Files (x86)\Steam\steamapps\common\Rust";
+        assert!(c.is_not_a_game(lossless));
+        assert!(!c.is_not_a_game(game));
+        c.set_not_a_game(lossless, "Lossless Scaling", false);
+        assert!(!c.is_not_a_game(lossless));
+        c.set_not_a_game(lossless, "Lossless Scaling", true);
+        assert!(c.is_not_a_game(lossless));
+        assert!(c.games.is_empty(), "back to the default: nothing stored");
+        c.set_not_a_game(game, "Rust", true);
+        assert!(c.is_not_a_game(game));
+
+        let tool = r"C:\Tools\emulator.exe";
+        c.add_manual_game(tool, "emulator.exe");
+        assert!(!c.is_not_a_game(tool));
+        c.remove_manual_game(tool);
+        assert!(c.game_setting(tool).is_none());
+    }
+
+    #[test]
+    fn game_switch_leaves_power_choices_alone() {
+        let mut c = Config::default();
+        c.select("balanced-plugged", false);
+        c.activate("max", false);
+        assert_eq!(c.active, "max");
+        assert_eq!(c.profile_for_power(false), "balanced-plugged");
+        assert_eq!(c.profile_for_mode(Mode::Max).as_deref(), Some("max"));
+        c.activate("game-gpu", true);
+        assert_eq!(c.profile_for_mode(Mode::Game).as_deref(), Some("game-gpu"));
+    }
+
+    #[test]
     fn config_round_trips_through_toml() {
         let mut config = Config::default();
         config.add_custom("quiet-plugged", "Night");
+        config.set_game_profile(r"D:\Games\Some Game", "Some Game", Some("max".into()));
+        config.set_not_a_game(r"D:\Games\Tool", "Tool", true);
+        config.add_manual_game(r"C:\Tools\emulator.exe", "emulator.exe");
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
     }
