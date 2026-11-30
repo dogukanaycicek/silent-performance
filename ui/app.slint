@@ -1,4 +1,11 @@
-import { Button, ComboBox, LineEdit, ListView, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView, Slider, Switch, Palette, TabWidget } from "std-widgets.slint";
+
+// One value the overlay can show; `index` is its place in the app's list.
+export struct OverlayToggle {
+    index: int,
+    label: string,
+    shown: bool,
+}
 
 export struct ProfileItem {
     id: string,
@@ -55,6 +62,29 @@ component ProfileActions inherits HorizontalLayout {
     Rectangle { }
     if root.builtin: Button { text: "Reset to default"; clicked => { root.reset(); } }
     if !root.builtin: Button { text: "Delete profile"; clicked => { root.delete(); } }
+}
+
+// A row of color dots to pick from; `selected` is -1 when the color is none of them.
+component Swatches inherits HorizontalLayout {
+    in property <[color]> colors;
+    in property <int> selected;
+    callback chosen(int);
+    spacing: 8px;
+    for c[i] in root.colors: Rectangle {
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        border-width: i == root.selected ? 2px : 1px;
+        border-color: i == root.selected ? Palette.foreground : Palette.border;
+        Rectangle {
+            width: parent.width - 8px;
+            height: parent.height - 8px;
+            border-radius: self.height / 2;
+            background: c;
+        }
+        TouchArea { clicked => { root.chosen(i); } }
+    }
+    Rectangle { }
 }
 
 component SettingRow inherits HorizontalLayout {
@@ -156,6 +186,32 @@ export component AppWindow inherits Window {
     callback refresh-games();
     // Shortcuts another program already uses, if any.
     in property <string> shortcut-problem;
+
+    // In-game overlay: on/off, where, how it looks and what it shows.
+    in-out property <bool> overlay-on;
+    in property <int> overlay-corner;
+    in-out property <bool> overlay-stacked;
+    in-out property <bool> overlay-grouped: true;
+    in-out property <float> overlay-size: 13;
+    in-out property <bool> overlay-bold;
+    in-out property <float> overlay-edge;
+    in property <[color]> text-colors;
+    in property <int> text-color-index;
+    in property <[color]> background-colors;
+    in property <int> background-color-index;
+    in-out property <float> background-opacity: 40;
+    in property <[OverlayToggle]> overlay-items-left;
+    in property <[OverlayToggle]> overlay-items-right;
+    callback overlay-toggled(bool);
+    callback overlay-corner-chosen(int);
+    callback overlay-layout-chosen(bool, bool);
+    callback overlay-size-changed(float);
+    callback overlay-bold-toggled(bool);
+    callback overlay-edge-changed(float);
+    callback overlay-text-color-chosen(int);
+    callback overlay-background-color-chosen(int);
+    callback overlay-opacity-changed(float);
+    callback overlay-item-toggled(int, bool);
 
     function send-performance() {
         root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock);
@@ -451,6 +507,127 @@ export component AppWindow inherits Window {
             }
 
             Tab {
+                title: "Overlay";
+                ScrollView {
+                    content-width: self.visible-width;
+                    content-height: overlay-page.preferred-height;
+                    overlay-page := VerticalLayout {
+                        padding-top: 8px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Panel {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 6px;
+                                Switch {
+                                    text: "Show the overlay (Ctrl+Shift+O)";
+                                    checked <=> root.overlay-on;
+                                    toggled => { root.overlay-toggled(self.checked); }
+                                }
+                                Hint { text: "A small readout over games in windowed and borderless mode (not exclusive full screen). Clicks go through it. Turn it on to see your changes right away."; }
+                            }
+                        }
+                        Panel {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Top of screen"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Button { text: "Left"; primary: root.overlay-corner == 0; clicked => { root.overlay-corner-chosen(0); } }
+                                    Button { text: "Center"; primary: root.overlay-corner == 1; clicked => { root.overlay-corner-chosen(1); } }
+                                    Button { text: "Right"; primary: root.overlay-corner == 2; clicked => { root.overlay-corner-chosen(2); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Bottom of screen"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Button { text: "Left"; primary: root.overlay-corner == 3; clicked => { root.overlay-corner-chosen(3); } }
+                                    Button { text: "Center"; primary: root.overlay-corner == 4; clicked => { root.overlay-corner-chosen(4); } }
+                                    Button { text: "Right"; primary: root.overlay-corner == 5; clicked => { root.overlay-corner-chosen(5); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Layout"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Button { text: "Side by side"; primary: !root.overlay-stacked; clicked => { root.overlay-stacked = false; root.overlay-layout-chosen(false, root.overlay-grouped); } }
+                                    Button { text: "Stacked"; primary: root.overlay-stacked; clicked => { root.overlay-stacked = true; root.overlay-layout-chosen(true, root.overlay-grouped); } }
+                                    Rectangle { }
+                                }
+                                Switch {
+                                    text: "Group by part (CPU 65° 40%)";
+                                    checked <=> root.overlay-grouped;
+                                    toggled => { root.overlay-layout-chosen(root.overlay-stacked, self.checked); }
+                                }
+                                SettingRow {
+                                    label: "Text size"; minimum: 10; maximum: 32; value <=> root.overlay-size;
+                                    value-text: round(root.overlay-size) + " px";
+                                    edited => { root.overlay-size-changed(root.overlay-size); }
+                                }
+                                Switch {
+                                    text: "Bold text";
+                                    checked <=> root.overlay-bold;
+                                    toggled => { root.overlay-bold-toggled(self.checked); }
+                                }
+                                SettingRow {
+                                    label: "Gap to the edge"; minimum: 0; maximum: 40; value <=> root.overlay-edge;
+                                    value-text: round(root.overlay-edge) == 0 ? "None" : round(root.overlay-edge) + " px";
+                                    edited => { root.overlay-edge-changed(root.overlay-edge); }
+                                }
+                            }
+                        }
+                        Panel {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Text color"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Swatches { colors: root.text-colors; selected: root.text-color-index; chosen(i) => { root.overlay-text-color-chosen(i); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Background"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Swatches { colors: root.background-colors; selected: root.background-color-index; chosen(i) => { root.overlay-background-color-chosen(i); } }
+                                }
+                                SettingRow {
+                                    label: "Background opacity"; minimum: 0; maximum: 100; value <=> root.background-opacity;
+                                    value-text: round(root.background-opacity) == 0 ? "None" : round(root.background-opacity) + " %";
+                                    edited => { root.overlay-opacity-changed(root.background-opacity); }
+                                }
+                            }
+                        }
+                        Panel {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 4px;
+                                Text { text: "Show"; font-weight: 500; color: Palette.foreground; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        for item in root.overlay-items-left: CheckBox {
+                                            text: item.label;
+                                            checked: item.shown;
+                                            toggled => { root.overlay-item-toggled(item.index, self.checked); }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: start;
+                                        for item in root.overlay-items-right: CheckBox {
+                                            text: item.label;
+                                            checked: item.shown;
+                                            toggled => { root.overlay-item-toggled(item.index, self.checked); }
+                                        }
+                                    }
+                                }
+                                Hint { text: "FPS is counted for DirectX 10, 11 and 12 games."; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Tab {
                 title: "Settings";
                 VerticalLayout {
                     padding-top: 8px;
@@ -472,15 +649,219 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 6px;
                             Text { text: "Shortcuts (also while gaming)"; font-weight: 500; color: Palette.foreground; }
-                            Hint { text: "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max · Ctrl+Shift+M: overlay mode buttons (click one, or press again to go back to the game)."; }
+                            Hint { text: "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."; }
                             Hint { text: root.shortcut-problem; visible: root.shortcut-problem != ""; color: #e0a040; }
-                            Hint { text: "The overlay shows over games in windowed and borderless mode, not in exclusive full screen."; }
                         }
                     }
                     Rectangle { }
                 }
             }
         }
+    }
+}
+
+// A big reading for the quick menu, with an optional load bar (0–1; below 0 hides it).
+component Tile inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <color> value-color: Palette.foreground;
+    in property <string> detail;
+    in property <float> bar: -1;
+    border-radius: 8px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 2px;
+        Text { text: root.title; font-size: 11px; color: Palette.foreground; opacity: 0.7; }
+        Text { text: root.value; font-size: 28px; font-weight: 600; color: root.value-color; overflow: elide; }
+        Text { text: root.detail; font-size: 12px; color: Palette.foreground; opacity: 0.85; overflow: elide; }
+        Rectangle {
+            height: 4px;
+            border-radius: 2px;
+            background: root.bar >= 0 ? Palette.border : transparent;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(root.bar, 0, 1);
+                height: 100%;
+                border-radius: 2px;
+                background: root.value-color;
+            }
+        }
+    }
+}
+
+// A two-minute graph for the quick menu with up to two lines.
+component Graph inherits Rectangle {
+    in property <string> title;
+    in property <string> legend-a;
+    in property <string> legend-b;
+    in property <string> path-a;
+    in property <string> path-b;
+    in property <color> color-a: #2dd4bf;
+    in property <color> color-b: #a78bfa;
+    out property <length> plot-width: plot.width;
+    out property <length> plot-height: plot.height;
+    height: 84px;
+    border-radius: 8px;
+    background: Palette.alternate-background;
+    border-width: 1px;
+    border-color: Palette.border;
+    HorizontalLayout {
+        x: 8px;
+        y: 4px;
+        width: parent.width - 16px;
+        height: 16px;
+        spacing: 6px;
+        Text { text: root.title; font-size: 11px; color: Palette.foreground; opacity: 0.7; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+        Text { text: root.legend-a; font-size: 11px; color: root.color-a; }
+        Text { text: root.legend-b; font-size: 11px; color: root.color-b; }
+    }
+    plot := Rectangle {
+        x: 8px;
+        y: 24px;
+        width: parent.width - 16px;
+        height: parent.height - 30px;
+        // The view box matches the element size, so path coordinates are plain pixels.
+        Path { width: 100%; height: 100%; viewbox-width: plot.width / 1px; viewbox-height: plot.height / 1px; commands: root.path-a; stroke: root.color-a; stroke-width: 1.5px; fill: transparent; }
+        Path { width: 100%; height: 100%; viewbox-width: plot.width / 1px; viewbox-height: plot.height / 1px; commands: root.path-b; stroke: root.color-b; stroke-width: 1.5px; fill: transparent; }
+    }
+}
+
+// Ctrl+Shift+M: modes, profiles, big readings and graphs over the game.
+export component QuickMenu inherits Window {
+    title: "Silent Performance menu";
+    no-frame: true;
+    always-on-top: true;
+    width: 400px;
+    height: layout.preferred-height;
+    background: Palette.background;
+
+    out property <length> menu-height: layout.preferred-height;
+    in property <int> active-mode: 1;
+    in property <[ProfileItem]> mode-profiles;
+    in property <string> active-profile-id;
+    in property <string> active-profile-name;
+    in property <string> subtitle;
+    in property <string> close-hint;
+
+    in property <string> cpu-value: "--";
+    in property <string> cpu-detail;
+    in property <color> cpu-color: Palette.foreground;
+    in property <float> cpu-load: -1;
+    in property <string> gpu-value: "--";
+    in property <string> gpu-detail;
+    in property <color> gpu-color: Palette.foreground;
+    in property <float> gpu-load: -1;
+    in property <string> fps-value: "--";
+    in property <string> fps-detail;
+    in property <string> fan-value: "--";
+    in property <string> fan-detail;
+
+    in property <string> temp-legend-cpu;
+    in property <string> temp-legend-gpu;
+    in property <string> temp-path-cpu;
+    in property <string> temp-path-gpu;
+    in property <string> fps-title: "FPS";
+    in property <string> fps-legend;
+    in property <string> fps-path;
+    in property <string> power-title: "Power";
+    in property <string> power-legend-cpu;
+    in property <string> power-legend-gpu;
+    in property <string> power-path-cpu;
+    in property <string> power-path-gpu;
+    in property <string> fan-legend-cpu;
+    in property <string> fan-legend-gpu;
+    in property <string> fan-path-cpu;
+    in property <string> fan-path-gpu;
+    out property <length> graph-width: temp-graph.plot-width;
+    out property <length> graph-height: temp-graph.plot-height;
+
+    callback mode-selected(int);
+    callback profile-chosen(string);
+    callback dismiss();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+        layout := VerticalLayout {
+            padding: 12px;
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: root.active-profile-name; font-size: 16px; font-weight: 600; color: Palette.foreground; overflow: elide; }
+                    Text { text: root.subtitle; font-size: 11px; color: Palette.foreground; opacity: 0.7; overflow: elide; }
+                }
+                Button { text: "Close"; clicked => { root.dismiss(); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                Button { text: "Quiet"; primary: root.active-mode == 0; clicked => { root.mode-selected(0); } }
+                Button { text: "Balanced"; primary: root.active-mode == 1; clicked => { root.mode-selected(1); } }
+                Button { text: "Game"; primary: root.active-mode == 2; clicked => { root.mode-selected(2); } }
+                Button { text: "Max"; primary: root.active-mode == 3; clicked => { root.mode-selected(3); } }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                for profile in root.mode-profiles: Button {
+                    text: profile.name;
+                    primary: profile.id == root.active-profile-id;
+                    clicked => { root.profile-chosen(profile.id); }
+                }
+                Rectangle { }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-value; value-color: root.cpu-color; detail: root.cpu-detail; bar: root.cpu-load; }
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "GPU"; value: root.gpu-value; value-color: root.gpu-color; detail: root.gpu-detail; bar: root.gpu-load; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "FPS"; value: root.fps-value; detail: root.fps-detail; }
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Fans"; value: root.fan-value; detail: root.fan-detail; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                temp-graph := Graph {
+                    horizontal-stretch: 1; min-width: 0px; preferred-width: 100px;
+                    title: "Temperature"; legend-a: root.temp-legend-cpu; legend-b: root.temp-legend-gpu;
+                    path-a: root.temp-path-cpu; path-b: root.temp-path-gpu;
+                }
+                Graph {
+                    horizontal-stretch: 1; min-width: 0px; preferred-width: 100px;
+                    title: root.fps-title; legend-a: root.fps-legend; color-a: #facc15;
+                    path-a: root.fps-path;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Graph {
+                    horizontal-stretch: 1; min-width: 0px; preferred-width: 100px;
+                    title: root.power-title; legend-a: root.power-legend-cpu; legend-b: root.power-legend-gpu;
+                    path-a: root.power-path-cpu; path-b: root.power-path-gpu;
+                }
+                Graph {
+                    horizontal-stretch: 1; min-width: 0px; preferred-width: 100px;
+                    title: "Fans (rpm)"; legend-a: root.fan-legend-cpu; legend-b: root.fan-legend-gpu;
+                    path-a: root.fan-path-cpu; path-b: root.fan-path-gpu;
+                }
+            }
+            Text { text: root.close-hint; font-size: 11px; color: Palette.foreground; opacity: 0.6; horizontal-alignment: center; }
+        }
+    }
+    Rectangle {
+        border-width: 1px;
+        border-color: Palette.border;
     }
 }
 

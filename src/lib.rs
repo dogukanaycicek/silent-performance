@@ -20,4 +20,5 @@ pub mod pawnio;
 pub mod power;
 pub mod ryzen;
 pub mod sensors;
+pub mod tray;
 pub mod watchdog;

@@ -167,9 +167,9 @@ pub enum GameEvent {
     Ended(String),
 }
 
-/// A game counts as closed only after this many polls without any of its programs (a launcher can
-/// close shortly before the game itself starts).
-const END_AFTER_POLLS: u32 = 5;
+/// A game counts as closed only after this many polls (5 s apart) without any of its programs
+/// (a launcher can close shortly before the game itself starts).
+const END_AFTER_POLLS: u32 = 2;
 
 /// Follows one game at a time: which game started and when it ended.
 #[derive(Debug, Default)]

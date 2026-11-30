@@ -15,15 +15,25 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 | HP OMEN with Intel CPU | Works differently: fan, mode and GPU features use the same HP and NVIDIA interfaces, but Intel CPU power and temperature limits need separate code and are not supported yet. |
 | Other brands | Not supported for fan control. |
 
+## What works now
+
+- Live monitoring: CPU and GPU temperature, load and power, and fan speeds, with graphs
+- Modes (Quiet, Balanced, Game, Max), each with its own profiles, such as CPU-heavy and GPU-heavy for games; your own profiles can be added
+- Separate profile choice on the charger and on battery
+- Fan curves that keep the BIOS from taking the fans back, with an emergency full-speed mode
+- CPU temperature and power limits, re-applied when other software overwrites them
+- GPU power level (80 W / 100 W) and a soft temperature target (70–85 °C): fans first, then small clock reductions
+- Game detection: games in Steam, Epic, GOG and Xbox app folders switch to their profile when they start and back when they close; the profile picked during a game is remembered for it
+- In-game overlay (Ctrl+Shift+O) that does not inject into the game: position, layout, size, colors and shown values are adjustable, and FPS is counted for DirectX 10, 11 and 12 games
+- Quick menu (Ctrl+Shift+M) over the game: modes, profiles, live values and graphs
+- Mode shortcuts: Ctrl+Shift+1/2/3/4 for Quiet, Balanced, Game and Max
+- Starts with Windows in the tray without a UAC prompt
+
+> The overlay is visible in windowed and borderless games, not in exclusive full screen. If multiplane overlay (MPO) is turned off in Windows (`OverlayTestMode` under `HKLM\SOFTWARE\Microsoft\Windows\Dwm`), any window over a game, this overlay included, costs some FPS and adds input lag.
+
 ## Planned features
 
-- Live monitoring: CPU and GPU temperature, clock, usage and power; fan speeds; RAM and VRAM
-- Profiles (Quiet, Game, Max) with automatic switching when a game starts
-- Fan curves with a normal ceiling and an emergency ceiling, plus a quiet-first option
-- CPU temperature limit (70–105 °C) and power limits
-- GPU power level (80 W / 100 W) and a soft temperature target (70–85 °C): fans first, then small clock reductions
-- Per-game overrides (for example, GPU at 80 W in CPU-heavy games)
-- In-game overlay that does not inject into the game
+- Input latency readout in the overlay
 - Conflict detector and clean uninstall helper for overlapping tools
 - Windows efficiency mode and memory trimming for background apps while gaming
 - GPU memory overclock and undervolt page with explanations

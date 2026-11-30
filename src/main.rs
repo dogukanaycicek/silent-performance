@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
@@ -17,17 +18,22 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IsUserAnAdmin, SIGDN_FILESYSPATH, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    ASFW_ANY, AllowSetForegroundWindow, ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, FindWindowExW,
+    FindWindowW, GetForegroundWindow, GetWindowThreadProcessId, HWND_MESSAGE, MSGFLT_ALLOW, PostMessageW, RegisterClassW,
+    RegisterWindowMessageW, SW_SHOW, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WNDCLASSW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
-use silent_performance::config::{BiosMode, Config, FanProfile, Mode, PerformanceProfile, Profile};
+use silent_performance::config::{
+    BiosMode, Config, FanProfile, Mode, OverlayCorner, OverlayItem, OverlaySettings, PerformanceProfile, Profile,
+};
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
 use silent_performance::fps::FpsCounter;
 use silent_performance::games::{self, Game, GameEvent, GameIndex, GameTracker, ProcessWatcher};
 use silent_performance::hotkeys::{self, Hotkey};
-use silent_performance::overlay::{Overlay, OverlayContent};
-use silent_performance::{autostart, icon, log, power, watchdog};
+use silent_performance::overlay::{self, Overlay, OverlayReading};
+use silent_performance::{autostart, icon, log, power, tray as tray_icon, watchdog};
 
 thread_local! {
     /// Runs shortcut presses on the UI thread (the shortcut thread only sends the key over).
@@ -37,11 +43,19 @@ thread_local! {
 slint::include_modules!();
 
 const HISTORY_LEN: usize = 120;
+/// Width of the quick menu in app.slint, in pixels at 100 % scaling.
+const MENU_WIDTH: f32 = 400.0;
 
 #[derive(Default)]
 struct History {
     cpu: VecDeque<f32>,
     gpu: VecDeque<f32>,
+    /// One sample per second for the quick menu's graphs; `None` leaves a gap in the line.
+    fps: VecDeque<Option<f32>>,
+    cpu_w: VecDeque<Option<f32>>,
+    gpu_w: VecDeque<Option<f32>>,
+    fan_cpu: VecDeque<Option<f32>>,
+    fan_gpu: VecDeque<Option<f32>>,
 }
 
 impl History {
@@ -52,6 +66,42 @@ impl History {
             }
             queue.push_back(v);
         }
+    }
+
+    fn push_sample(queue: &mut VecDeque<Option<f32>>, value: Option<f32>) {
+        if queue.len() == HISTORY_LEN {
+            queue.pop_front();
+        }
+        queue.push_back(value);
+    }
+
+    /// Path commands for a series with gaps: `low` at the bottom, `high` at the top, newest
+    /// sample at the right edge.
+    fn gap_path(queue: &VecDeque<Option<f32>>, width: f32, height: f32, low: f32, high: f32) -> String {
+        if width <= 0.0 || height <= 0.0 || high <= low {
+            return String::new();
+        }
+        let offset = HISTORY_LEN - queue.len();
+        let step = width / (HISTORY_LEN - 1) as f32;
+        let mut commands = String::new();
+        let mut drawing = false;
+        for (i, value) in queue.iter().enumerate() {
+            let Some(v) = value else {
+                drawing = false;
+                continue;
+            };
+            let x = (offset + i) as f32 * step;
+            let y = ((high - v) / (high - low)).clamp(0.0, 1.0) * height;
+            let _ = write!(commands, "{}{x:.1} {y:.1} ", if drawing { "L " } else { "M " });
+            drawing = true;
+        }
+        commands
+    }
+
+    /// Top of a graph's scale: at least `minimum`, else the highest sample rounded up to `step`.
+    fn scale_top(queues: &[&VecDeque<Option<f32>>], minimum: f32, step: f32) -> f32 {
+        let highest = queues.iter().flat_map(|q| q.iter().flatten()).fold(0.0f32, |a, b| a.max(*b));
+        minimum.max((highest / step).ceil() * step)
     }
 
     /// SVG-like path commands in chart pixels: 100 °C at the top, 30 °C at the bottom,
@@ -118,23 +168,29 @@ fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) 
 }
 
 /// Shows the active mode, its profiles and the active profile's settings.
-fn show_profile(window: &AppWindow, tray: &AppTray, config: &Config) {
+fn show_profile(window: &AppWindow, tray: &AppTray, menu: &QuickMenu, config: &Config) {
     let active = config.active_profile();
     window.set_active_mode(active.mode.index());
     tray.set_active_mode(active.mode.index());
+    menu.set_active_mode(active.mode.index());
     let items: Vec<ProfileItem> = config
         .profiles_in(active.mode)
         .map(|p| ProfileItem { id: p.id.clone().into(), name: p.name.clone().into() })
         .collect();
-    window.set_mode_profiles(ModelRc::new(VecModel::from(items)));
+    let items = ModelRc::new(VecModel::from(items));
+    window.set_mode_profiles(items.clone());
+    menu.set_mode_profiles(items);
     window.set_active_profile_id(active.id.clone().into());
+    menu.set_active_profile_id(active.id.clone().into());
     window.set_active_profile_name(display_name(active).into());
+    menu.set_active_profile_name(display_name(active).into());
     window.set_active_builtin(active.builtin);
     apply_fan_to_ui(window, active.fan);
     apply_performance_to_ui(window, active.performance);
 }
 
-fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &mut History) {
+/// Fills the main window with the latest readings (only while it is open).
+fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
     let cpu = snapshot.cpu;
     window.set_cpu_temp(cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()).into());
     window.set_cpu_detail(
@@ -202,26 +258,37 @@ fn update_ui(window: &AppWindow, tray: &AppTray, snapshot: &Snapshot, history: &
     window.set_status_text(status.into());
     window.set_status_warning(warning);
 
-    History::push(&mut history.cpu, cpu.temp_c);
-    let awake_gpu = snapshot.gpu.as_ref().filter(|g| !g.asleep);
-    History::push(&mut history.gpu, awake_gpu.map(|g| g.temp_c));
     let (width, height) = (window.get_chart_width(), window.get_chart_height());
     window.set_cpu_path(History::path(&history.cpu, width, height).into());
     window.set_gpu_path(History::path(&history.gpu, width, height).into());
     window.set_cpu_values(ModelRc::new(VecModel::from(Vec::from(history.cpu.clone()))));
     window.set_gpu_values(ModelRc::new(VecModel::from(Vec::from(history.gpu.clone()))));
+}
 
+/// Adds this second's readings to the graphs (also while no window shows them).
+fn record_history(history: &mut History, snapshot: &Snapshot) {
+    History::push(&mut history.cpu, snapshot.cpu.temp_c);
+    let awake_gpu = snapshot.gpu.as_ref().filter(|g| !g.asleep);
+    History::push(&mut history.gpu, awake_gpu.map(|g| g.temp_c));
+    History::push_sample(&mut history.cpu_w, snapshot.cpu_power.map(|p| p.socket_w));
+    History::push_sample(&mut history.gpu_w, awake_gpu.map(|g| g.power_w));
+    History::push_sample(&mut history.fan_cpu, snapshot.fan_rpm[0].map(|r| r as f32));
+    History::push_sample(&mut history.fan_gpu, snapshot.fan_rpm[1].map(|r| r as f32));
+}
+
+/// The tray icon's hover text.
+fn update_tray(tray: &AppTray, profile: &str, snapshot: &Snapshot) {
+    let rpm = |v: Option<u32>| v.map(|r| r.to_string()).unwrap_or_else(|| "--".into());
     tray.set_tray_tooltip(
         format!(
-            "Silent Performance · {}\nCPU {} · GPU {} · {} rpm",
-            window.get_active_profile_name(),
-            cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
+            "Silent Performance · {profile}\nCPU {} · GPU {} · {} rpm",
+            snapshot.cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
             match &snapshot.gpu {
                 Some(g) if g.asleep => "asleep".to_string(),
                 Some(g) => format!("{:.0} °C", g.temp_c),
                 None => "--".to_string(),
             },
-            rpm(snapshot.fan_rpm[0]),
+            rpm(snapshot.fan_rpm.iter().flatten().copied().max()),
         )
         .into(),
     );
@@ -276,6 +343,69 @@ fn pick_program() -> Option<String> {
     }
 }
 
+/// Hidden window through which a second copy of the app asks this one to show its window.
+const SIGNAL_CLASS: PCWSTR = w!("SilentPerformanceSignal");
+
+thread_local! {
+    /// Shows the main window (run when a second copy of the app asks for it).
+    static SHOW_HANDLER: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+fn show_request_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SilentPerformanceShowWindow")) })
+}
+
+unsafe extern "system" fn signal_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == show_request_message() {
+        let handler = SHOW_HANDLER.with(|handler| handler.borrow().clone());
+        if let Some(handler) = handler {
+            handler();
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+}
+
+/// Creates the message-only window a second copy of the app finds and signals.
+fn create_signal_window() {
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else { return };
+        let class = WNDCLASSW { lpfnWndProc: Some(signal_proc), hInstance: instance.into(), lpszClassName: SIGNAL_CLASS, ..Default::default() };
+        RegisterClassW(&class);
+        let created = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            SIGNAL_CLASS,
+            w!("Silent Performance signal"),
+            WINDOW_STYLE::default(),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            Some(instance.into()),
+            None,
+        );
+        match created {
+            // Both copies run as administrator, but let the message through either way.
+            Ok(hwnd) => {
+                let _ = ChangeWindowMessageFilterEx(hwnd, show_request_message(), MSGFLT_ALLOW, None);
+            }
+            Err(e) => log::write(format!("Could not create the window for a second start: {e}")),
+        }
+    }
+}
+
+/// Finds the quick menu's window and brings it to the front so it can be clicked.
+fn focus_menu() -> Option<HWND> {
+    unsafe {
+        let hwnd = FindWindowW(PCWSTR::null(), w!("Silent Performance menu")).ok()?;
+        let _ = SetForegroundWindow(hwnd);
+        Some(hwnd)
+    }
+}
+
 /// Process id of the window in front (the game while playing).
 fn foreground_pid() -> u32 {
     let mut pid = 0u32;
@@ -285,35 +415,150 @@ fn foreground_pid() -> u32 {
     pid
 }
 
-/// What the overlay shows: the active profile, then CPU, GPU and fans (and FPS when known).
-fn overlay_content(snapshot: &Snapshot, config: &Config, fps: Option<f32>) -> OverlayContent {
-    let active = config.active_profile();
-    let mut lines = Vec::new();
-    if let Some(fps) = fps {
-        lines.push(format!("FPS {fps:.0}"));
+/// The values the overlay can show, from the latest reading.
+fn overlay_reading(snapshot: &Snapshot, config: &Config, fps: Option<f32>) -> OverlayReading {
+    let gpu = snapshot.gpu.as_ref();
+    let awake = gpu.filter(|g| !g.asleep);
+    OverlayReading {
+        profile: display_name(config.active_profile()),
+        fps,
+        cpu_temp: snapshot.cpu.temp_c,
+        cpu_load: snapshot.cpu.usage_pct,
+        cpu_power: snapshot.cpu_power.map(|p| p.socket_w),
+        gpu_present: gpu.is_some(),
+        gpu_asleep: gpu.is_some_and(|g| g.asleep),
+        gpu_temp: awake.map(|g| g.temp_c),
+        gpu_load: awake.map(|g| g.usage_pct as f32),
+        gpu_power: awake.map(|g| g.power_w),
+        fan_rpm: snapshot.fan_rpm.iter().flatten().copied().max(),
     }
+}
+
+/// Colors offered for the overlay text and background (0xRRGGBB).
+const OVERLAY_TEXT_COLORS: [u32; 6] = [0xF2F2F2, 0xB4B4B4, 0x9BE37A, 0xF5D76E, 0x7CD3F7, 0xD6C4B4];
+const OVERLAY_BACKGROUND_COLORS: [u32; 5] = [0x000000, 0x262626, 0x14213D, 0x1E3A2B, 0x3B2A20];
+/// The overlay's checkboxes in two columns (positions in `OverlayItem::ALL`).
+const OVERLAY_ITEMS_LEFT: [OverlayItem; 5] =
+    [OverlayItem::Fps, OverlayItem::CpuTemp, OverlayItem::CpuLoad, OverlayItem::CpuPower, OverlayItem::Profile];
+const OVERLAY_ITEMS_RIGHT: [OverlayItem; 4] = [OverlayItem::Fans, OverlayItem::GpuTemp, OverlayItem::GpuLoad, OverlayItem::GpuPower];
+
+fn slint_color(rgb: u32) -> slint::Color {
+    slint::Color::from_rgb_u8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+/// Shows the overlay settings on the Overlay tab.
+fn show_overlay_settings(window: &AppWindow, config: &Config) {
+    let s = &config.overlay_settings;
+    window.set_overlay_on(config.overlay);
+    window.set_overlay_corner(s.corner.index());
+    window.set_overlay_stacked(s.stacked);
+    window.set_overlay_grouped(s.grouped);
+    window.set_overlay_size(s.text_size as f32);
+    window.set_overlay_bold(s.bold);
+    window.set_overlay_edge(s.edge_distance as f32);
+    let colors = |list: &[u32]| ModelRc::new(VecModel::from(list.iter().map(|c| slint_color(*c)).collect::<Vec<_>>()));
+    let index_of = |list: &[u32], color: u32| list.iter().position(|c| *c == color).map_or(-1, |i| i as i32);
+    window.set_text_colors(colors(&OVERLAY_TEXT_COLORS));
+    window.set_text_color_index(index_of(&OVERLAY_TEXT_COLORS, s.text_color));
+    window.set_background_colors(colors(&OVERLAY_BACKGROUND_COLORS));
+    window.set_background_color_index(index_of(&OVERLAY_BACKGROUND_COLORS, s.background_color));
+    window.set_background_opacity(s.background_opacity as f32);
+    let toggles = |items: &[OverlayItem]| {
+        let list: Vec<OverlayToggle> = items
+            .iter()
+            .map(|item| OverlayToggle {
+                index: OverlayItem::ALL.iter().position(|i| i == item).unwrap_or(0) as i32,
+                label: item.label().into(),
+                shown: s.shows(*item),
+            })
+            .collect();
+        ModelRc::new(VecModel::from(list))
+    };
+    window.set_overlay_items_left(toggles(&OVERLAY_ITEMS_LEFT));
+    window.set_overlay_items_right(toggles(&OVERLAY_ITEMS_RIGHT));
+}
+
+/// Green when cool, amber when warm, red when hot.
+fn temp_color(temp: f32, warm: f32, hot: f32) -> slint::Color {
+    if temp >= hot {
+        slint_color(0xF87171)
+    } else if temp >= warm {
+        slint_color(0xFBBF24)
+    } else {
+        slint_color(0x4ADE80)
+    }
+}
+
+/// Fills the quick menu with the latest readings and graphs.
+fn update_menu(menu: &QuickMenu, snapshot: &Snapshot, history: &History, fps: Option<f32>, game: Option<&str>) {
     let cpu = snapshot.cpu;
-    lines.push(format!(
-        "CPU {} · {}",
-        cpu.temp_c.map_or_else(|| "--".to_string(), |t| format!("{t:.0} °C")),
-        cpu.usage_pct.map_or_else(|| "--".to_string(), |u| format!("{u:.0}%")),
-    ));
-    lines.push(match &snapshot.gpu {
-        Some(gpu) if gpu.asleep => "GPU asleep".to_string(),
-        Some(gpu) => format!("GPU {:.0} °C · {}% · {:.0} W", gpu.temp_c, gpu.usage_pct, gpu.power_w),
-        None => "GPU --".to_string(),
-    });
-    lines.push(match snapshot.fan_rpm {
-        [Some(cpu), Some(gpu)] => format!("Fans {cpu} / {gpu} rpm"),
-        [Some(rpm), None] | [None, Some(rpm)] => format!("Fans {rpm} rpm"),
-        [None, None] => "Fans --".to_string(),
-    });
-    OverlayContent {
-        title: display_name(active),
-        lines,
-        active_mode: active.mode.index(),
-        click_hint: format!("{}: back to the game", hotkeys::describe(Hotkey::ToggleOverlayClicks)),
+    let watts = |w: Option<f32>| w.map(|w| format!(" · {w:.0} W")).unwrap_or_default();
+    menu.set_cpu_value(cpu.temp_c.map_or_else(|| "--".to_string(), |t| format!("{t:.0}°")).into());
+    menu.set_cpu_color(cpu.temp_c.map_or(slint_color(0xBBBBBB), |t| temp_color(t, 80.0, 92.0)));
+    menu.set_cpu_detail(
+        format!("{} load{}", cpu.usage_pct.map_or_else(|| "--".to_string(), |u| format!("{u:.0}%")), watts(snapshot.cpu_power.map(|p| p.socket_w)))
+            .into(),
+    );
+    menu.set_cpu_load(cpu.usage_pct.map_or(-1.0, |u| u / 100.0));
+    match &snapshot.gpu {
+        Some(gpu) if gpu.asleep => {
+            menu.set_gpu_value("Asleep".into());
+            menu.set_gpu_color(slint_color(0xBBBBBB));
+            menu.set_gpu_detail("Powered down".into());
+            menu.set_gpu_load(-1.0);
+        }
+        Some(gpu) => {
+            menu.set_gpu_value(format!("{:.0}°", gpu.temp_c).into());
+            menu.set_gpu_color(temp_color(gpu.temp_c, 75.0, 84.0));
+            menu.set_gpu_detail(format!("{}% load · {:.0} W", gpu.usage_pct, gpu.power_w).into());
+            menu.set_gpu_load(gpu.usage_pct as f32 / 100.0);
+        }
+        None => {
+            menu.set_gpu_value("--".into());
+            menu.set_gpu_color(slint_color(0xBBBBBB));
+            menu.set_gpu_detail("Not available".into());
+            menu.set_gpu_load(-1.0);
+        }
     }
+    menu.set_fps_value(fps.map_or_else(|| "--".to_string(), |f| format!("{f:.0}")).into());
+    menu.set_fps_detail(if fps.is_some() { "frames per second" } else { "no frames counted" }.into());
+    let rpm = |v: Option<u32>| v.map_or_else(|| "--".to_string(), |r| r.to_string());
+    menu.set_fan_value(rpm(snapshot.fan_rpm.iter().flatten().copied().max()).into());
+    menu.set_fan_detail(format!("rpm · CPU {} · GPU {}", rpm(snapshot.fan_rpm[0]), rpm(snapshot.fan_rpm[1])).into());
+    menu.set_subtitle(
+        match game {
+            Some(name) => format!("Playing {name} · choices are remembered for it"),
+            None => "No game running".to_string(),
+        }
+        .into(),
+    );
+
+    let (w, h) = (menu.get_graph_width(), menu.get_graph_height());
+    let last = |q: &VecDeque<Option<f32>>| q.back().copied().flatten();
+    let last_temp = |q: &VecDeque<f32>| q.back().map_or_else(|| "--".to_string(), |t| format!("{t:.0}°"));
+    menu.set_temp_legend_cpu(format!("CPU {}", last_temp(&history.cpu)).into());
+    menu.set_temp_legend_gpu(format!("GPU {}", last_temp(&history.gpu)).into());
+    menu.set_temp_path_cpu(History::path(&history.cpu, w, h).into());
+    menu.set_temp_path_gpu(History::path(&history.gpu, w, h).into());
+
+    let fps_top = History::scale_top(&[&history.fps], 60.0, 30.0);
+    menu.set_fps_title(format!("FPS (0–{fps_top:.0})").into());
+    menu.set_fps_legend(last(&history.fps).map_or_else(String::new, |f| format!("{f:.0}")).into());
+    menu.set_fps_path(History::gap_path(&history.fps, w, h, 0.0, fps_top).into());
+
+    let power_top = History::scale_top(&[&history.cpu_w, &history.gpu_w], 60.0, 20.0);
+    let watts_legend = |name: &str, q: &VecDeque<Option<f32>>| last(q).map_or_else(String::new, |v| format!("{name} {v:.0}"));
+    menu.set_power_title(format!("Watts (0–{power_top:.0})").into());
+    menu.set_power_legend_cpu(watts_legend("CPU", &history.cpu_w).into());
+    menu.set_power_legend_gpu(watts_legend("GPU", &history.gpu_w).into());
+    menu.set_power_path_cpu(History::gap_path(&history.cpu_w, w, h, 0.0, power_top).into());
+    menu.set_power_path_gpu(History::gap_path(&history.gpu_w, w, h, 0.0, power_top).into());
+
+    let rpm_legend = |name: &str, q: &VecDeque<Option<f32>>| last(q).map_or_else(String::new, |v| format!("{name} {v:.0}"));
+    menu.set_fan_legend_cpu(rpm_legend("CPU", &history.fan_cpu).into());
+    menu.set_fan_legend_gpu(rpm_legend("GPU", &history.fan_gpu).into());
+    menu.set_fan_path_cpu(History::gap_path(&history.fan_cpu, w, h, 0.0, 6000.0).into());
+    menu.set_fan_path_gpu(History::gap_path(&history.fan_gpu, w, h, 0.0, 6000.0).into());
 }
 
 /// The game being played and the profile to go back to when it closes.
@@ -365,6 +610,8 @@ fn games_model(config: &Config, index: &GameIndex, playing: Option<&str>) -> Vec
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    // There is no console, so a crash would otherwise leave no trace.
+    std::panic::set_hook(Box::new(|info| log::write(format!("Crashed: {info}"))));
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(watchdog::ARG) {
         if let Some(pid) = args.get(2).and_then(|p| p.parse().ok()) {
@@ -377,11 +624,20 @@ fn main() -> Result<(), slint::PlatformError> {
     slint::BackendSelector::new().renderer_name("software".into()).select()?;
 
     let Some(instance) = SingleInstance::acquire() else {
-        // Already running: bring its window to the front instead of starting a second copy.
+        // Already running: ask it to show its window instead of starting a second copy. Showing
+        // that window from here would leave it blank, since its own copy would not know it is open.
         unsafe {
-            if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Silent Performance")) {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(hwnd);
+            let _ = AllowSetForegroundWindow(ASFW_ANY);
+            match FindWindowExW(Some(HWND_MESSAGE), None, SIGNAL_CLASS, PCWSTR::null()) {
+                Ok(signal) => {
+                    let _ = PostMessageW(Some(signal), show_request_message(), WPARAM(0), LPARAM(0));
+                }
+                Err(_) => {
+                    if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Silent Performance")) {
+                        let _ = ShowWindow(hwnd, SW_SHOW);
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                }
             }
         }
         return Ok(());
@@ -426,13 +682,17 @@ fn main() -> Result<(), slint::PlatformError> {
     let (commands, worker) = controller::spawn(config.borrow().clone(), is_admin, shared.clone());
 
     let window = AppWindow::new()?;
+    let menu = QuickMenu::new()?;
+    // Slint creates the tray icon the first time it runs its pending updates (creating a window
+    // does that) and never tries again, so the tray needs its image before anything else happens.
     let tray = AppTray::new()?;
-    window.set_app_icon(icon::app_icon(64));
     tray.set_tray_icon(icon::app_icon(32));
+    window.set_app_icon(icon::app_icon(64));
     window.set_needs_admin(!is_admin);
     window.set_fan_control(config.borrow().fan_control);
     window.set_start_with_windows(config.borrow().start_with_windows);
-    show_profile(&window, &tray, &config.borrow());
+    show_profile(&window, &tray, &menu, &config.borrow());
+    show_overlay_settings(&window, &config.borrow());
 
     // Settings changed: save soon (the 1 s timer) and hand the new settings to the controller.
     let dirty = Rc::new(Cell::new(false));
@@ -450,9 +710,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let config = config.clone();
         let window_weak = window.as_weak();
         let tray_weak = tray.as_weak();
+        let menu_weak = menu.as_weak();
         Rc::new(move || {
-            if let (Some(window), Some(tray)) = (window_weak.upgrade(), tray_weak.upgrade()) {
-                show_profile(&window, &tray, &config.borrow());
+            if let (Some(window), Some(tray), Some(menu)) = (window_weak.upgrade(), tray_weak.upgrade(), menu_weak.upgrade()) {
+                show_profile(&window, &tray, &menu, &config.borrow());
             }
         })
     };
@@ -827,6 +1088,7 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             if let Some(window) = window_weak.upgrade() {
                 let _ = window.show();
+                tray_icon::minimize_to_tray(w!("Silent Performance"));
             }
         }
     });
@@ -834,35 +1096,56 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = slint::quit_event_loop();
     });
 
-    // Closing the window keeps the app running in the tray.
-    window.window().on_close_requested(|| CloseRequestResponse::HideWindow);
-
-    // In-game overlay. Its mode buttons run after the click is handled, never inside it.
-    // `shown_for_clicks`: the overlay was off and only opened to pick a mode.
-    let shown_for_clicks = Rc::new(Cell::new(false));
-    let overlay: Option<Rc<Overlay>> = {
-        let select_mode = select_mode.clone();
-        let shown_for_clicks = shown_for_clicks.clone();
-        let created = Overlay::create(move |mode| {
-            let select_mode = select_mode.clone();
-            let shown_for_clicks = shown_for_clicks.clone();
-            Timer::single_shot(Duration::ZERO, move || {
-                select_mode(mode);
-                shown_for_clicks.set(false);
-            });
-        });
-        created.map_err(|e| log::write(format!("Could not create the overlay: {e}"))).ok().map(Rc::new)
-    };
-    // Hide again an overlay that was only opened for its mode buttons.
-    let hide_if_only_for_clicks: Rc<dyn Fn()> = {
-        let overlay = overlay.clone();
-        let shown_for_clicks = shown_for_clicks.clone();
-        let config = config.clone();
-        Rc::new(move || {
-            if let Some(overlay) = &overlay {
-                if !shown_for_clicks.get() && !overlay.is_clickable() && !config.borrow().overlay && overlay.is_visible() {
-                    overlay.set_visible(false);
+    // Starting the app again (Start menu or the exe) shows this window.
+    SHOW_HANDLER.with(|handler| {
+        let window_weak = window.as_weak();
+        *handler.borrow_mut() = Some(Rc::new(move || {
+            if let Some(window) = window_weak.upgrade() {
+                let _ = window.show();
+                tray_icon::minimize_to_tray(w!("Silent Performance"));
+                unsafe {
+                    if let Ok(hwnd) = FindWindowW(PCWSTR::null(), w!("Silent Performance")) {
+                        let _ = SetForegroundWindow(hwnd);
+                    }
                 }
+            }
+        }));
+    });
+    create_signal_window();
+
+    // Minimizing the window hides it to the tray (it leaves the taskbar).
+    tray_icon::on_minimize({
+        let window_weak = window.as_weak();
+        move || {
+            if let Some(window) = window_weak.upgrade() {
+                let _ = window.hide();
+            }
+        }
+    });
+
+    // Closing the window quits the app, like Quit in the tray menu.
+    window.window().on_close_requested(|| {
+        let _ = slint::quit_event_loop();
+        CloseRequestResponse::HideWindow
+    });
+
+    // In-game overlay (Ctrl+Shift+O): click-through, redrawn once a second while shown.
+    let overlay: Option<Rc<Overlay>> =
+        Overlay::create().map_err(|e| log::write(format!("Could not create the overlay: {e}"))).ok().map(Rc::new);
+    // The latest frame rate, so the overlay can be redrawn right after a setting changes.
+    let last_fps: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
+    let redraw_overlay: Rc<dyn Fn()> = {
+        let overlay = overlay.clone();
+        let config = config.clone();
+        let shared = shared.clone();
+        let last_fps = last_fps.clone();
+        Rc::new(move || {
+            // Nothing to draw while it is off.
+            if let Some(overlay) = overlay.as_ref().filter(|o| o.is_visible()) {
+                let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
+                let config = config.borrow();
+                let reading = overlay_reading(&snapshot, &config, last_fps.get());
+                overlay.update(overlay::arrange(&reading, &config.overlay_settings), &config.overlay_settings);
             }
         })
     };
@@ -870,6 +1153,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let set_overlay: Rc<dyn Fn(bool)> = {
         let config = config.clone();
         let overlay = overlay.clone();
+        let redraw_overlay = redraw_overlay.clone();
+        let window_weak = window.as_weak();
         let tray_weak = tray.as_weak();
         let dirty = dirty.clone();
         Rc::new(move |on| {
@@ -877,15 +1162,20 @@ fn main() -> Result<(), slint::PlatformError> {
             dirty.set(true);
             if let Some(overlay) = &overlay {
                 overlay.set_visible(on);
+                redraw_overlay();
             }
             if let Some(tray) = tray_weak.upgrade() {
                 tray.set_overlay_on(on);
+            }
+            if let Some(window) = window_weak.upgrade() {
+                window.set_overlay_on(on);
             }
         })
     };
     tray.set_overlay_on(config.borrow().overlay);
     if let (true, Some(overlay)) = (config.borrow().overlay, &overlay) {
         overlay.set_visible(true);
+        redraw_overlay();
     }
     tray.on_toggle_overlay({
         let config = config.clone();
@@ -895,31 +1185,196 @@ fn main() -> Result<(), slint::PlatformError> {
             set_overlay(on);
         }
     });
+    window.on_overlay_toggled({
+        let set_overlay = set_overlay.clone();
+        move |on| set_overlay(on)
+    });
+
+    // Overlay tab: every change is saved and shown on the overlay right away. `resync` puts the
+    // settings back on the tab (not while a slider is being dragged).
+    let change_overlay: Rc<dyn Fn(&dyn Fn(&mut OverlaySettings), bool)> = {
+        let config = config.clone();
+        let window_weak = window.as_weak();
+        let redraw_overlay = redraw_overlay.clone();
+        let dirty = dirty.clone();
+        Rc::new(move |change, resync| {
+            {
+                let mut config = config.borrow_mut();
+                change(&mut config.overlay_settings);
+                config.overlay_settings = config.overlay_settings.clone().sanitized();
+            }
+            dirty.set(true);
+            if let (true, Some(window)) = (resync, window_weak.upgrade()) {
+                show_overlay_settings(&window, &config.borrow());
+            }
+            redraw_overlay();
+        })
+    };
+    window.on_overlay_corner_chosen({
+        let change = change_overlay.clone();
+        move |index| change(&|s| s.corner = OverlayCorner::from_index(index), true)
+    });
+    window.on_overlay_layout_chosen({
+        let change = change_overlay.clone();
+        move |stacked, grouped| {
+            change(
+                &|s| {
+                    s.stacked = stacked;
+                    s.grouped = grouped;
+                },
+                true,
+            )
+        }
+    });
+    window.on_overlay_size_changed({
+        let change = change_overlay.clone();
+        move |size| change(&|s| s.text_size = size.round() as u32, false)
+    });
+    window.on_overlay_bold_toggled({
+        let change = change_overlay.clone();
+        move |bold| change(&|s| s.bold = bold, true)
+    });
+    window.on_overlay_edge_changed({
+        let change = change_overlay.clone();
+        move |edge| change(&|s| s.edge_distance = edge.round() as u32, false)
+    });
+    window.on_overlay_text_color_chosen({
+        let change = change_overlay.clone();
+        move |index| {
+            if let Some(color) = usize::try_from(index).ok().and_then(|i| OVERLAY_TEXT_COLORS.get(i)) {
+                change(&|s| s.text_color = *color, true);
+            }
+        }
+    });
+    window.on_overlay_background_color_chosen({
+        let change = change_overlay.clone();
+        move |index| {
+            if let Some(color) = usize::try_from(index).ok().and_then(|i| OVERLAY_BACKGROUND_COLORS.get(i)) {
+                change(&|s| s.background_color = *color, true);
+            }
+        }
+    });
+    window.on_overlay_opacity_changed({
+        let change = change_overlay.clone();
+        move |opacity| change(&|s| s.background_opacity = opacity.round() as u32, false)
+    });
+    window.on_overlay_item_toggled({
+        let change = change_overlay.clone();
+        move |index, shown| {
+            if let Some(item) = usize::try_from(index).ok().and_then(|i| OverlayItem::ALL.get(i)) {
+                change(&|s| s.set_shown(*item, shown), true);
+            }
+        }
+    });
+
+    // Quick menu (Ctrl+Shift+M): opens over the game at the overlay's corner and takes the focus so
+    // it can be clicked. Esc, the same keys or clicking back into the game close it; the first two
+    // give the focus back to the game.
+    let history = Rc::new(RefCell::new(History::default()));
+    let menu_open = Rc::new(Cell::new(false));
+    let menu_hwnd: Rc<Cell<Option<HWND>>> = Rc::new(Cell::new(None));
+    let menu_had_focus = Rc::new(Cell::new(false));
+    let menu_previous_focus: Rc<Cell<Option<HWND>>> = Rc::new(Cell::new(None));
+    menu.set_close_hint(format!("Esc or {}: back to the game", hotkeys::describe(Hotkey::ToggleMenu)).into());
+    let close_menu: Rc<dyn Fn(bool)> = {
+        let menu_weak = menu.as_weak();
+        let menu_open = menu_open.clone();
+        let menu_hwnd = menu_hwnd.clone();
+        let previous = menu_previous_focus.clone();
+        Rc::new(move |give_focus_back| {
+            if !menu_open.replace(false) {
+                return;
+            }
+            if let Some(menu) = menu_weak.upgrade() {
+                let _ = menu.hide();
+            }
+            menu_hwnd.set(None);
+            if let (true, Some(previous)) = (give_focus_back, previous.take()) {
+                unsafe {
+                    let _ = SetForegroundWindow(previous);
+                }
+            }
+        })
+    };
+    let open_menu: Rc<dyn Fn()> = {
+        let menu_weak = menu.as_weak();
+        let config = config.clone();
+        let overlay = overlay.clone();
+        let shared = shared.clone();
+        let history = history.clone();
+        let last_fps = last_fps.clone();
+        let session = session.clone();
+        let menu_open = menu_open.clone();
+        let menu_had_focus = menu_had_focus.clone();
+        let previous = menu_previous_focus.clone();
+        let menu_hwnd = menu_hwnd.clone();
+        Rc::new(move || {
+            let Some(menu) = menu_weak.upgrade() else { return };
+            let front = unsafe { GetForegroundWindow() };
+            previous.set((!front.is_invalid()).then_some(front));
+            let (area, dpi) = overlay::foreground_monitor();
+            let scale = dpi as f32 / 96.0;
+            let size = ((MENU_WIDTH * scale).round() as i32, (menu.get_menu_height() * scale).round() as i32);
+            let (corner, edge) = {
+                let settings = &config.borrow().overlay_settings;
+                (settings.corner, (settings.edge_distance as f32 * scale).round() as i32)
+            };
+            let (x, mut y) = overlay::position(corner, area, size, edge);
+            // Keep the overlay in sight: open just below it (above it at the bottom of the screen).
+            if let Some(bounds) = overlay.as_ref().and_then(|o| o.bounds()) {
+                let gap = (6.0 * scale).round() as i32;
+                y = if corner.is_top() { bounds.bottom + gap } else { bounds.top - gap - size.1 };
+            }
+            let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
+            let game = session.borrow().as_ref().map(|s| s.name.clone());
+            update_menu(&menu, &snapshot, &history.borrow(), last_fps.get(), game.as_deref());
+            menu.window().set_position(slint::PhysicalPosition::new(x, y));
+            if menu.show().is_err() {
+                return;
+            }
+            menu_open.set(true);
+            menu_had_focus.set(false);
+            menu_hwnd.set(focus_menu());
+        })
+    };
+    menu.on_mode_selected({
+        let select_mode = select_mode.clone();
+        move |index| select_mode(index)
+    });
+    menu.on_profile_chosen({
+        let select = select.clone();
+        move |id| select(id.to_string())
+    });
+    menu.on_dismiss({
+        let close_menu = close_menu.clone();
+        move || close_menu(true)
+    });
+    menu.window().on_close_requested({
+        let menu_open = menu_open.clone();
+        move || {
+            menu_open.set(false);
+            CloseRequestResponse::HideWindow
+        }
+    });
 
     // Shortcuts, also while a game has the focus.
     let on_hotkey: Rc<dyn Fn(Hotkey)> = {
         let config = config.clone();
-        let overlay = overlay.clone();
         let set_overlay = set_overlay.clone();
         let select_mode = select_mode.clone();
-        let shown_for_clicks = shown_for_clicks.clone();
+        let menu_open = menu_open.clone();
+        let open_menu = open_menu.clone();
+        let close_menu = close_menu.clone();
         Rc::new(move |key| match key {
             Hotkey::ToggleOverlay => {
                 let on = !config.borrow().overlay;
                 set_overlay(on);
             }
-            Hotkey::ToggleOverlayClicks => {
-                if let Some(overlay) = &overlay {
-                    let clickable = !overlay.is_clickable();
-                    if clickable {
-                        shown_for_clicks.set(!overlay.is_visible());
-                        overlay.set_clickable(true);
-                    } else {
-                        overlay.set_clickable(false);
-                        if shown_for_clicks.replace(false) {
-                            overlay.set_visible(false);
-                        }
-                    }
+            Hotkey::ToggleMenu => {
+                if menu_open.get() {
+                    close_menu(true);
+                } else {
+                    open_menu();
                 }
             }
             Hotkey::Mode(index) => select_mode(index),
@@ -941,25 +1396,41 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
-    let history = Rc::new(RefCell::new(History::default()));
     let watcher = RefCell::new(ProcessWatcher::default());
     let ticks = Cell::new(0u32);
-    // Frame counter: runs only while the overlay is shown. `fps_pid`: the last program in front
-    // other than this app (the overlay takes the focus in click mode).
+    // Frame counter: runs only while the overlay shows FPS or the quick menu is open. `fps_pid`: the
+    // last program in front other than this app (the quick menu takes the focus).
     let fps_counter: RefCell<Option<FpsCounter>> = RefCell::new(None);
+    // What the controller was last told about fan speeds being on screen.
+    let fans_shown_sent: Cell<Option<bool>> = Cell::new(None);
     let fps_unavailable = Cell::new(!is_admin);
     let fps_pid = Cell::new(0u32);
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, Duration::from_secs(1), {
         let window_weak = window.as_weak();
+        let commands = commands.clone();
         let tray_weak = tray.as_weak();
+        let menu_weak = menu.as_weak();
         let config = config.clone();
         let select = select.clone();
         let session = session.clone();
         let overlay = overlay.clone();
+        let history = history.clone();
         move || {
             let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
-            if let Some(overlay) = overlay.as_ref().filter(|o| o.is_visible()) {
+            let overlay_on = overlay.as_ref().is_some_and(|o| o.is_visible());
+            let window_open = window_weak.upgrade().is_some_and(|w| w.window().is_visible());
+            let counting = (overlay_on && config.borrow().overlay_settings.show_fps) || menu_open.get();
+
+            // Fan speeds take two BIOS calls: read them every second only while they are on screen.
+            let fans_shown = window_open || menu_open.get() || (overlay_on && config.borrow().overlay_settings.show_fans);
+            if fans_shown_sent.get() != Some(fans_shown) {
+                let _ = commands.send(Command::ShowFanSpeeds(fans_shown));
+                fans_shown_sent.set(Some(fans_shown));
+            }
+
+            let mut fps = None;
+            if counting {
                 if fps_counter.borrow().is_none() && !fps_unavailable.get() {
                     match FpsCounter::start() {
                         Ok(counter) => *fps_counter.borrow_mut() = Some(counter),
@@ -973,15 +1444,41 @@ fn main() -> Result<(), slint::PlatformError> {
                 if pid != 0 && pid != std::process::id() {
                     fps_pid.set(pid);
                 }
-                let fps = fps_counter.borrow_mut().as_mut().and_then(|counter| counter.read(fps_pid.get()));
-                overlay.update(overlay_content(&snapshot, &config.borrow(), fps));
+                fps = fps_counter.borrow_mut().as_mut().and_then(|counter| counter.read(fps_pid.get()));
             } else if fps_counter.borrow().is_some() {
-                // Overlay hidden: stop counting frames.
+                // Nothing needs it: stop counting frames.
                 *fps_counter.borrow_mut() = None;
             }
-            hide_if_only_for_clicks();
+            last_fps.set(fps);
+            History::push_sample(&mut history.borrow_mut().fps, fps);
+            redraw_overlay();
+
+            if menu_open.get() {
+                // The window may only exist once the event loop got to it.
+                if menu_hwnd.get().is_none() {
+                    menu_hwnd.set(focus_menu());
+                }
+                // Clicking back into the game closes the menu.
+                let front = unsafe { GetForegroundWindow() };
+                if Some(front) == menu_hwnd.get() {
+                    menu_had_focus.set(true);
+                } else if menu_had_focus.get() {
+                    close_menu(false);
+                }
+            }
+            record_history(&mut history.borrow_mut(), &snapshot);
+            if let (true, Some(menu)) = (menu_open.get(), menu_weak.upgrade()) {
+                let game = session.borrow().as_ref().map(|s| s.name.clone());
+                update_menu(&menu, &snapshot, &history.borrow(), fps, game.as_deref());
+            }
             if let (Some(window), Some(tray)) = (window_weak.upgrade(), tray_weak.upgrade()) {
-                update_ui(&window, &tray, &snapshot, &mut history.borrow_mut());
+                // The window is filled only while it is open; the tray text every 5 seconds.
+                if window_open {
+                    update_ui(&window, &snapshot, &history.borrow());
+                }
+                if ticks.get().is_multiple_of(5) {
+                    update_tray(&tray, &window.get_active_profile_name(), &snapshot);
+                }
 
                 // Charger plugged in or pulled out: switch to the profile remembered for it
                 // (during a game: when the game closes).
@@ -1016,9 +1513,22 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             }
 
-            // Look for a running game every 2 seconds.
             ticks.set(ticks.get().wrapping_add(1));
-            if ticks.get() % 2 == 0 {
+            // Add the tray icon again if Windows lost it (3 seconds after start, then once a minute).
+            if ticks.get() == 3 || ticks.get().is_multiple_of(60) {
+                match tray_icon::ensure_icon() {
+                    tray_icon::IconState::Shown => {}
+                    tray_icon::IconState::AddedAgain => log::write("Tray icon was missing; added it again"),
+                    tray_icon::IconState::NotCreated => {
+                        if ticks.get() == 3 {
+                            log::write("Tray icon was not created");
+                        }
+                    }
+                }
+            }
+
+            // Look for a running game every 5 seconds.
+            if ticks.get().is_multiple_of(5) {
                 let programs = watcher.borrow_mut().running();
                 let running: Vec<String> = {
                     let index = game_index.borrow();
@@ -1057,6 +1567,7 @@ fn main() -> Result<(), slint::PlatformError> {
     tray.show()?;
     if !start_hidden {
         window.show()?;
+        tray_icon::minimize_to_tray(w!("Silent Performance"));
     }
     slint::run_event_loop_until_quit()?;
 

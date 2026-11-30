@@ -128,8 +128,15 @@ fn cpu_limits_drifted(table: &PowerTable, performance: &PerformanceProfile) -> b
 
 pub enum Command {
     Apply(Config),
+    /// Whether fan speeds are on screen (window, quick menu or overlay): they are read every
+    /// second then, otherwise every `FAN_READ_IDLE_S` seconds.
+    ShowFanSpeeds(bool),
     Shutdown,
 }
+
+/// How often fan speeds are read while nothing shows them. Fan control does not need them: it
+/// sets speeds from temperatures. Reading them takes two BIOS calls.
+const FAN_READ_IDLE_S: u64 = 10;
 
 /// Hands the fans back to the BIOS when dropped (also during a panic), if the worker had taken them over.
 struct FanGuard<'a> {
@@ -230,6 +237,9 @@ fn work_loop(
     let mut last_reapply_log: Option<Instant> = None;
     let mut was_thermal_limited = false;
     let mut next_tick = Instant::now();
+    let mut fan_speeds_shown = true;
+    let mut fan_rpm: [Option<u32>; 2] = [None, None];
+    let mut last_fan_read: Option<Instant> = None;
     loop {
         // Wait for the next tick while handling commands as they arrive.
         loop {
@@ -239,6 +249,7 @@ fn work_loop(
             }
             match commands.recv_timeout(next_tick - now) {
                 Ok(Command::Apply(new_config)) => *config = new_config,
+                Ok(Command::ShowFanSpeeds(shown)) => fan_speeds_shown = shown,
                 Ok(Command::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
                 Err(RecvTimeoutError::Timeout) => break,
             }
@@ -256,10 +267,12 @@ fn work_loop(
         let cpu_power = ryzen.and_then(RyzenSmu::power_table);
         let gpu = sensors.gpu();
         let memory = sensors.memory();
-        let fan_rpm = match bios {
-            Some(b) => [b.fan_rpm(0).ok(), b.fan_rpm(1).ok()],
-            None => [None, None],
-        };
+        if let Some(b) = bios {
+            if fan_speeds_shown || last_fan_read.is_none_or(|t| t.elapsed().as_secs() >= FAN_READ_IDLE_S) {
+                fan_rpm = [b.fan_rpm(0).ok(), b.fan_rpm(1).ok()];
+                last_fan_read = Some(Instant::now());
+            }
+        }
 
         // Performance settings of the active profile: applied when they change, and the CPU
         // limits are re-applied if something else (HP's own software) overwrites them.

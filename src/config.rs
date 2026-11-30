@@ -271,6 +271,195 @@ pub struct Config {
     pub games: Vec<GameSetting>,
     /// The in-game overlay is shown.
     pub overlay: bool,
+    /// How the overlay looks and what it shows.
+    pub overlay_settings: OverlaySettings,
+}
+
+/// Where the overlay sits on the screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayCorner {
+    #[default]
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+impl OverlayCorner {
+    const ALL: [OverlayCorner; 6] = [
+        OverlayCorner::TopLeft,
+        OverlayCorner::TopCenter,
+        OverlayCorner::TopRight,
+        OverlayCorner::BottomLeft,
+        OverlayCorner::BottomCenter,
+        OverlayCorner::BottomRight,
+    ];
+
+    /// 0–2 along the top (left, center, right), 3–5 along the bottom.
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|c| *c == self).unwrap_or(0) as i32
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied()).unwrap_or_default()
+    }
+
+    pub fn is_top(self) -> bool {
+        self.index() < 3
+    }
+
+    /// 0 left, 1 center, 2 right.
+    pub fn column(self) -> i32 {
+        self.index() % 3
+    }
+}
+
+pub const OVERLAY_TEXT_SIZE_MIN: u32 = 10;
+pub const OVERLAY_TEXT_SIZE_MAX: u32 = 32;
+/// Largest gap to the screen edges, in pixels at 100 % scaling.
+pub const OVERLAY_EDGE_DISTANCE_MAX: u32 = 40;
+
+/// The values the overlay can show, in the order they appear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayItem {
+    Profile,
+    Fps,
+    CpuTemp,
+    CpuLoad,
+    CpuPower,
+    GpuTemp,
+    GpuLoad,
+    GpuPower,
+    Fans,
+}
+
+impl OverlayItem {
+    pub const ALL: [OverlayItem; 9] = [
+        OverlayItem::Profile,
+        OverlayItem::Fps,
+        OverlayItem::CpuTemp,
+        OverlayItem::CpuLoad,
+        OverlayItem::CpuPower,
+        OverlayItem::GpuTemp,
+        OverlayItem::GpuLoad,
+        OverlayItem::GpuPower,
+        OverlayItem::Fans,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OverlayItem::Profile => "Mode and profile",
+            OverlayItem::Fps => "FPS",
+            OverlayItem::CpuTemp => "CPU temperature",
+            OverlayItem::CpuLoad => "CPU load",
+            OverlayItem::CpuPower => "CPU power",
+            OverlayItem::GpuTemp => "GPU temperature",
+            OverlayItem::GpuLoad => "GPU load",
+            OverlayItem::GpuPower => "GPU power",
+            OverlayItem::Fans => "Fan speed",
+        }
+    }
+}
+
+/// How the in-game overlay looks and what it shows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OverlaySettings {
+    pub corner: OverlayCorner,
+    /// One value (or part) per line instead of side by side.
+    pub stacked: bool,
+    /// Values after the name of their part ("CPU 65° 40%") instead of one by one ("65 °C").
+    pub grouped: bool,
+    /// Text size in pixels at 100 % display scaling.
+    pub text_size: u32,
+    /// Bold text instead of normal.
+    pub bold: bool,
+    /// Gap to the screen edges in pixels at 100 % scaling; 0 sits right against them.
+    pub edge_distance: u32,
+    /// Colors as 0xRRGGBB.
+    pub text_color: u32,
+    pub background_color: u32,
+    /// Background opacity in percent; 0 means no background.
+    pub background_opacity: u32,
+    pub show_profile: bool,
+    pub show_fps: bool,
+    pub show_cpu_temp: bool,
+    pub show_cpu_load: bool,
+    pub show_cpu_power: bool,
+    pub show_gpu_temp: bool,
+    pub show_gpu_load: bool,
+    pub show_gpu_power: bool,
+    pub show_fans: bool,
+}
+
+impl Default for OverlaySettings {
+    /// Small, side by side and grouped, in the corner like a game's own FPS counter.
+    fn default() -> Self {
+        Self {
+            corner: OverlayCorner::TopLeft,
+            stacked: false,
+            grouped: true,
+            text_size: 13,
+            bold: false,
+            edge_distance: 0,
+            text_color: 0xF2F2F2,
+            background_color: 0x000000,
+            background_opacity: 40,
+            show_profile: false,
+            show_fps: true,
+            show_cpu_temp: true,
+            show_cpu_load: true,
+            show_cpu_power: false,
+            show_gpu_temp: true,
+            show_gpu_load: true,
+            show_gpu_power: true,
+            show_fans: true,
+        }
+    }
+}
+
+impl OverlaySettings {
+    pub fn shows(&self, item: OverlayItem) -> bool {
+        match item {
+            OverlayItem::Profile => self.show_profile,
+            OverlayItem::Fps => self.show_fps,
+            OverlayItem::CpuTemp => self.show_cpu_temp,
+            OverlayItem::CpuLoad => self.show_cpu_load,
+            OverlayItem::CpuPower => self.show_cpu_power,
+            OverlayItem::GpuTemp => self.show_gpu_temp,
+            OverlayItem::GpuLoad => self.show_gpu_load,
+            OverlayItem::GpuPower => self.show_gpu_power,
+            OverlayItem::Fans => self.show_fans,
+        }
+    }
+
+    pub fn set_shown(&mut self, item: OverlayItem, shown: bool) {
+        let field = match item {
+            OverlayItem::Profile => &mut self.show_profile,
+            OverlayItem::Fps => &mut self.show_fps,
+            OverlayItem::CpuTemp => &mut self.show_cpu_temp,
+            OverlayItem::CpuLoad => &mut self.show_cpu_load,
+            OverlayItem::CpuPower => &mut self.show_cpu_power,
+            OverlayItem::GpuTemp => &mut self.show_gpu_temp,
+            OverlayItem::GpuLoad => &mut self.show_gpu_load,
+            OverlayItem::GpuPower => &mut self.show_gpu_power,
+            OverlayItem::Fans => &mut self.show_fans,
+        };
+        *field = shown;
+    }
+
+    /// Inside the limits: text size, edge distance, colors and opacity.
+    pub fn sanitized(mut self) -> Self {
+        self.text_size = self.text_size.clamp(OVERLAY_TEXT_SIZE_MIN, OVERLAY_TEXT_SIZE_MAX);
+        self.edge_distance = self.edge_distance.min(OVERLAY_EDGE_DISTANCE_MAX);
+        self.text_color &= 0xFF_FFFF;
+        self.background_color &= 0xFF_FFFF;
+        self.background_opacity = self.background_opacity.min(100);
+        self
+    }
 }
 
 impl Default for Config {
@@ -285,6 +474,7 @@ impl Default for Config {
             profiles: builtin_profiles(),
             games: Vec::new(),
             overlay: false,
+            overlay_settings: OverlaySettings::default(),
         }
     }
 }
@@ -500,6 +690,7 @@ impl Config {
         if self.profile(&self.active).is_none() {
             self.active = DEFAULT_PLUGGED_PROFILE.into();
         }
+        self.overlay_settings = self.overlay_settings.sanitized();
         self
     }
 
@@ -676,7 +867,36 @@ mod tests {
         config.set_game_profile(r"D:\Games\Some Game", "Some Game", Some("max".into()));
         config.set_not_a_game(r"D:\Games\Tool", "Tool", true);
         config.add_manual_game(r"C:\Tools\emulator.exe", "emulator.exe");
+        config.overlay_settings.corner = OverlayCorner::BottomCenter;
+        config.overlay_settings.set_shown(OverlayItem::CpuPower, true);
         let text = toml::to_string_pretty(&config).unwrap();
         assert_eq!(toml::from_str::<Config>(&text).unwrap(), config);
+    }
+
+    #[test]
+    fn overlay_settings_have_defaults_and_limits() {
+        // Settings saved before the overlay could be styled get the compact default.
+        let c: Config = toml::from_str("overlay = true").unwrap();
+        assert_eq!(c.repaired().overlay_settings, OverlaySettings::default());
+
+        let wild = OverlaySettings { edge_distance: 99, text_size: 200, text_color: 0xFF12_3456, background_opacity: 150, ..Default::default() };
+        let tidy = wild.sanitized();
+        assert_eq!(tidy.text_size, OVERLAY_TEXT_SIZE_MAX);
+        assert_eq!(tidy.edge_distance, OVERLAY_EDGE_DISTANCE_MAX);
+        assert_eq!(tidy.text_color, 0x12_3456);
+        assert_eq!(tidy.background_opacity, 100);
+
+        for (i, corner) in OverlayCorner::ALL.iter().enumerate() {
+            assert_eq!(OverlayCorner::from_index(i as i32), *corner);
+        }
+        assert_eq!(OverlayCorner::from_index(9), OverlayCorner::TopLeft);
+        assert!(OverlayCorner::TopRight.is_top() && !OverlayCorner::BottomLeft.is_top());
+        assert_eq!(OverlayCorner::BottomCenter.column(), 1);
+
+        let mut s = OverlaySettings::default();
+        for item in OverlayItem::ALL {
+            s.set_shown(item, false);
+            assert!(!s.shows(item));
+        }
     }
 }

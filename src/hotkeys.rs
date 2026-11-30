@@ -8,8 +8,8 @@ use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 pub enum Hotkey {
     /// Show or hide the overlay.
     ToggleOverlay,
-    /// Make the overlay clickable (to pick a mode with the mouse) or click-through again.
-    ToggleOverlayClicks,
+    /// Open or close the quick menu (modes, profiles, readings and graphs).
+    ToggleMenu,
     /// Switch to a mode: 0 Quiet, 1 Balanced, 2 Game, 3 Max.
     Mode(i32),
 }
@@ -17,7 +17,7 @@ pub enum Hotkey {
 /// The shortcuts: Ctrl+Shift plus a key.
 const KEYS: [(char, Hotkey); 6] = [
     ('O', Hotkey::ToggleOverlay),
-    ('M', Hotkey::ToggleOverlayClicks),
+    ('M', Hotkey::ToggleMenu),
     ('1', Hotkey::Mode(0)),
     ('2', Hotkey::Mode(1)),
     ('3', Hotkey::Mode(2)),
