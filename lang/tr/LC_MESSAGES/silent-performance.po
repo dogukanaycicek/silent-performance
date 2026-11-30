@@ -1,0 +1,491 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: silent-performance\n"
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "Reset to default"
+msgstr "Varsayılana dön"
+
+msgid "Delete profile"
+msgstr "Profili sil"
+
+msgid "Fan and power control need administrator rights."
+msgstr "Fan ve güç kontrolü yönetici izni gerektirir."
+
+msgid "Restart as administrator"
+msgstr "Yönetici olarak yeniden başlat"
+
+msgid "Other tuning software is running: {}. It can change the same settings; this app sets its own back, but the two may take turns. It can be removed in Settings."
+msgstr "Başka bir ayar programı çalışıyor: {}. Aynı ayarları değiştirebilir; bu uygulama kendi ayarlarını geri koyar ama ikisi sırayla birbirinin ayarını ezebilir. Ayarlar sekmesinden kaldırabilirsin."
+
+msgid "Hide"
+msgstr "Gizle"
+
+msgid "Quiet"
+msgstr "Sessiz"
+
+msgid "Balanced"
+msgstr "Dengeli"
+
+msgid "Game"
+msgstr "Oyun"
+
+msgid "Max"
+msgstr "Maks"
+
+msgid "+ New profile"
+msgstr "+ Yeni profil"
+
+msgid "Name for a copy of \"{}\""
+msgstr "\"{}\" kopyası için ad"
+
+msgid "Save"
+msgstr "Kaydet"
+
+msgid "Cancel"
+msgstr "Vazgeç"
+
+msgid "Overview"
+msgstr "Genel"
+
+msgid "Fans"
+msgstr "Fanlar"
+
+msgid "Memory"
+msgstr "Bellek"
+
+msgid "Temperature, last 2 minutes (30–100 °C)"
+msgstr "Sıcaklık, son 2 dakika (30–100 °C)"
+
+msgid "Now"
+msgstr "Şimdi"
+
+msgid "{} s ago"
+msgstr "{} sn önce"
+
+msgid "Fan curve · {}"
+msgstr "Fan eğrisi · {}"
+
+msgid "Fan control"
+msgstr "Fan kontrolü"
+
+msgid "Lowest speed"
+msgstr "En düşük hız"
+
+msgid "Highest speed"
+msgstr "En yüksek hız"
+
+msgid "Speed up from"
+msgstr "Hızlanma başlangıcı"
+
+msgid "Highest speed at"
+msgstr "En yüksek hıza ulaşma"
+
+msgid "Fans run at {} rpm up to {} °C, then speed up gradually and reach {} rpm at {} °C. The hotter of CPU and GPU decides. These set fan speed only, not temperature limits."
+msgstr "Fanlar {} rpm'de döner ve {} °C'ye kadar böyle kalır; sonra yavaş yavaş hızlanıp {} rpm'ye {} °C'de ulaşır. CPU ve GPU'dan hangisi daha sıcaksa o belirler. Bunlar yalnızca fan hızını ayarlar, sıcaklık sınırı değildir."
+
+msgid "Overheat boost"
+msgstr "Aşırı ısınma takviyesi"
+
+msgid "Off"
+msgstr "Kapalı"
+
+msgid "If the GPU stays at its temperature target for 10 seconds although its clock is already lowered, fans may go up to {} rpm for at most 45 seconds, then not again for 2 minutes."
+msgstr "GPU, saat hızı zaten düşürülmüşken 10 saniye boyunca sıcaklık hedefinde kalırsa fanlar en fazla 45 saniyeliğine {} rpm'ye kadar çıkabilir; sonra 2 dakika boyunca tekrar çıkmaz."
+
+msgid "Off: fans never go above the highest speed, except the safety below. Slide above the highest speed to allow a short boost."
+msgstr "Kapalı: fanlar aşağıdaki güvenlik durumu dışında en yüksek hızı hiç geçmez. Kısa bir takviyeye izin vermek için kaydırıcıyı en yüksek hızın üstüne getir."
+
+msgid "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed."
+msgstr "Güvenlik: CPU 100 °C'yi ya da GPU 86 °C'yi 3 saniye boyunca aşarsa fanlar tam hıza çıkar."
+
+msgid "Performance"
+msgstr "Performans"
+
+msgid "Performance · {}"
+msgstr "Performans · {}"
+
+msgid "HP mode"
+msgstr "HP modu"
+
+msgid "Cool"
+msgstr "Serin"
+
+msgid "Power limit"
+msgstr "Güç sınırı"
+
+msgid "Temperature limit"
+msgstr "Sıcaklık sınırı"
+
+msgid "Above the power limit the CPU slows down; at the temperature limit it slows down to stay there. HP's own setting is 65 W and 95 °C."
+msgstr "CPU güç sınırını aşınca yavaşlar; sıcaklık sınırına gelince de orada kalacak kadar yavaşlar. HP'nin kendi ayarı 65 W ve 95 °C."
+
+msgid "Dynamic Boost (up to 100 W instead of 80 W)"
+msgstr "Dynamic Boost (80 W yerine 100 W'a kadar)"
+
+msgid "Temperature target"
+msgstr "Sıcaklık hedefi"
+
+msgid "Clock limit"
+msgstr "Saat hızı sınırı"
+
+msgid "No limit"
+msgstr "Sınır yok"
+
+msgid "Above the temperature target the app lowers the GPU clock in small steps instead of letting the BIOS cut it hard at 87 °C, and lifts it again once the GPU cools down."
+msgstr "GPU sıcaklık hedefini geçince uygulama, BIOS'un 87 °C'de sert şekilde kısmasını beklemek yerine GPU saat hızını küçük adımlarla düşürür; GPU soğuyunca yeniden yükseltir."
+
+msgid "Games"
+msgstr "Oyunlar"
+
+msgid "Add game…"
+msgstr "Oyun ekle…"
+
+msgid "Refresh"
+msgstr "Yenile"
+
+msgid "Games in Steam, Epic, GOG and Xbox app folders are found automatically. When a game starts, the app switches to its profile; the profile you pick while it runs is remembered for it. When the game closes, the app goes back to the profile from before."
+msgstr "Steam, Epic, GOG ve Xbox uygulaması klasörlerindeki oyunlar kendiliğinden bulunur. Bir oyun açılınca uygulama onun profiline geçer; oyun çalışırken seçtiğin profil o oyun için hatırlanır. Oyun kapanınca önceki profile dönülür."
+
+msgid "Efficiency mode for background apps during games"
+msgstr "Oyun sırasında arka plan uygulamaları için verimlilik modu"
+
+msgid "Open apps get less CPU time, and when memory runs short Windows takes it from them before the game. Apps playing sound (voice chat, music) and recording tools are left alone. Everything goes back to normal when the game closes."
+msgstr "Açık uygulamalar daha az CPU zamanı alır; bellek azalınca Windows belleği oyundan önce onlardan geri alır. Ses çalan uygulamalara (sesli sohbet, müzik) ve kayıt araçlarına dokunulmaz. Oyun kapanınca her şey normale döner."
+
+msgid "Remove"
+msgstr "Kaldır"
+
+msgid "It's a game"
+msgstr "Bu bir oyun"
+
+msgid "Not a game"
+msgstr "Oyun değil"
+
+msgid "Overlay"
+msgstr "Overlay"
+
+msgid "Show the overlay (Ctrl+Shift+O)"
+msgstr "Overlay'i göster (Ctrl+Shift+O)"
+
+msgid "A small readout over games in windowed and borderless mode (not exclusive full screen). Clicks go through it. Turn it on to see your changes right away."
+msgstr "Pencereli ve kenarlıksız modda (özel tam ekranda değil) oyunun üstünde duran küçük bir gösterge. Tıklamalar içinden geçer. Değişikliklerini hemen görmek için aç."
+
+msgid "Multiplane overlay (MPO) is turned off in Windows on this PC, so any window over a game, this overlay included, costs some FPS and adds input lag. To turn it on, delete the value OverlayTestMode under HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm and restart the PC."
+msgstr "Bu bilgisayarda Windows'un çok katmanlı kaplama (MPO) özelliği kapalı. Bu yüzden oyunun üstündeki her pencere, bu overlay da dahil, biraz FPS düşürür ve giriş gecikmesini artırır. Açmak için HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm altındaki OverlayTestMode değerini sil ve bilgisayarı yeniden başlat."
+
+msgid "Top of screen"
+msgstr "Ekranın üstü"
+
+msgid "Left"
+msgstr "Sol"
+
+msgid "Center"
+msgstr "Orta"
+
+msgid "Right"
+msgstr "Sağ"
+
+msgid "Bottom of screen"
+msgstr "Ekranın altı"
+
+msgid "Layout"
+msgstr "Düzen"
+
+msgid "Side by side"
+msgstr "Yan yana"
+
+msgid "Stacked"
+msgstr "Alt alta"
+
+msgid "Group by part (CPU 65° 40%)"
+msgstr "Parçaya göre grupla (CPU 65° %40)"
+
+msgid "Text size"
+msgstr "Yazı boyutu"
+
+msgid "Bold text"
+msgstr "Kalın yazı"
+
+msgid "Gap to the edge"
+msgstr "Kenara uzaklık"
+
+msgid "None"
+msgstr "Yok"
+
+msgid "Text color"
+msgstr "Yazı rengi"
+
+msgid "Background"
+msgstr "Arka plan"
+
+msgid "Background opacity"
+msgstr "Arka plan opaklığı"
+
+msgid "Show"
+msgstr "Göster"
+
+msgid "FPS is counted for DirectX 10, 11 and 12 games."
+msgstr "FPS, DirectX 10, 11 ve 12 oyunlarında sayılır."
+
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "Language"
+msgstr "Dil"
+
+msgid "Windows language"
+msgstr "Windows dili"
+
+msgid "Start with Windows (in the tray, no UAC prompt)"
+msgstr "Windows ile başlat (tepside, UAC onayı olmadan)"
+
+msgid "Open the app any time from the Start menu (\"Silent Performance\") without a UAC prompt."
+msgstr "Uygulamayı istediğin zaman Başlat menüsünden (\"Silent Performance\") UAC onayı olmadan açabilirsin."
+
+msgid "Shortcuts (also while gaming)"
+msgstr "Kısayollar (oyun sırasında da çalışır)"
+
+msgid "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."
+msgstr "Ctrl+Shift+O: overlay aç/kapat · Ctrl+Shift+M: modlar, profiller ve grafiklerle hızlı menü (Esc ya da aynı tuşlar kapatır) · Ctrl+Shift+1/2/3/4: Sessiz/Dengeli/Oyun/Maks."
+
+msgid "Other tuning software"
+msgstr "Diğer ayar programları"
+
+msgid "None of the known tools (OMEN Gaming Hub, Universal x86 Tuning Utility, MSI Afterburner, RivaTuner) is installed."
+msgstr "Bilinen araçlardan (OMEN Gaming Hub, Universal x86 Tuning Utility, MSI Afterburner, RivaTuner) hiçbiri kurulu değil."
+
+msgid "Remove…"
+msgstr "Kaldır…"
+
+msgid "Removing {}: these steps run in this order. Untick anything to keep. Services are only disabled, so they can be turned back on."
+msgstr "{} kaldırılıyor: bu adımlar bu sırayla çalışır. Kalmasını istediğin şeyin işaretini kaldır. Servisler yalnızca devre dışı bırakılır, istenirse yeniden açılabilir."
+
+msgid "Removing…"
+msgstr "Kaldırılıyor…"
+
+msgid "Remove selected"
+msgstr "Seçilenleri kaldır"
+
+msgid "Close"
+msgstr "Kapat"
+
+msgid "Power"
+msgstr "Güç"
+
+msgid "Temperature"
+msgstr "Sıcaklık"
+
+msgid "Fans (rpm)"
+msgstr "Fanlar (rpm)"
+
+msgid "Open"
+msgstr "Aç"
+
+msgid "Overlay (Ctrl+Shift+O)"
+msgstr "Overlay (Ctrl+Shift+O)"
+
+msgid "Quit"
+msgstr "Çık"
+
+msgid "{}{} · {} load"
+msgstr "{}{} · {} yük"
+
+msgid "Limits {} W · {} °C"
+msgstr "Sınırlar {} W · {} °C"
+
+msgid "Asleep"
+msgstr "Uykuda"
+
+msgid "Powered down to save energy"
+msgstr "Enerji tasarrufu için kapalı"
+
+msgid "Not read while asleep, so it can stay asleep"
+msgstr "Uykudayken okunmaz, böylece uykuda kalabilir"
+
+msgid "{} W · {} MHz · {}% load"
+msgstr "{} W · {} MHz · %{} yük"
+
+msgid " · held at {} MHz (temp)"
+msgstr " · {} MHz'de tutuluyor (sıcaklık)"
+
+msgid " · limit {} MHz"
+msgstr " · sınır {} MHz"
+
+msgid "NVIDIA GPU not available"
+msgstr "NVIDIA GPU kullanılamıyor"
+
+msgid "rpm · needs administrator"
+msgstr "rpm · yönetici izni gerekli"
+
+msgid "rpm (CPU / GPU) · BIOS automatic"
+msgstr "rpm (CPU / GPU) · BIOS otomatik"
+
+msgid "rpm (CPU / GPU) · short boost to {}"
+msgstr "rpm (CPU / GPU) · kısa takviye: {}"
+
+msgid "rpm (CPU / GPU) · target {}"
+msgstr "rpm (CPU / GPU) · hedef {}"
+
+msgid "{}% RAM used"
+msgstr "RAM kullanımı %{}"
+
+msgid "asleep"
+msgstr "uykuda"
+
+msgid "{} load{}"
+msgstr "{} yük{}"
+
+msgid "Powered down"
+msgstr "Kapalı"
+
+msgid "{}% load · {} W"
+msgstr "%{} yük · {} W"
+
+msgid "Not available"
+msgstr "Kullanılamıyor"
+
+msgid "frames per second · {} ms latency"
+msgstr "saniyedeki kare · {} ms gecikme"
+
+msgid "frames per second"
+msgstr "saniyedeki kare"
+
+msgid "no frames counted"
+msgstr "kare sayılmadı"
+
+msgid "Playing {} · choices are remembered for it"
+msgstr "Oynanan: {} · seçimler bu oyun için hatırlanır"
+
+msgid "No game running"
+msgstr "Çalışan oyun yok"
+
+msgid "Watts (0–{})"
+msgstr "Watt (0–{})"
+
+msgid "Game mode (last used)"
+msgstr "Oyun modu (son kullanılan)"
+
+msgid "Playing {} · {}"
+msgstr "Oynanan: {} · {}"
+
+msgid "Esc or {}: back to the game"
+msgstr "Esc ya da {}: oyuna dön"
+
+msgid "Already used by another program, so they do nothing: {}"
+msgstr "Başka bir program kullandığı için çalışmıyor: {}"
+
+msgid "Running now · changes {}"
+msgstr "Şu an çalışıyor · değiştirdiği: {}"
+
+msgid "Installed · changes {}"
+msgstr "Kurulu · değiştirdiği: {}"
+
+msgid "Comes with MSI Afterburner"
+msgstr "MSI Afterburner ile birlikte gelir"
+
+msgid "Kept"
+msgstr "Bırakıldı"
+
+msgid "Done"
+msgstr "Tamam"
+
+msgid "On battery · {}%"
+msgstr "Pilde · %{}"
+
+msgid "On battery"
+msgstr "Pilde"
+
+msgid "Plugged in"
+msgstr "Şarjda"
+
+msgid "GPU asleep"
+msgstr "GPU uykuda"
+
+msgid "Remove the {} app"
+msgstr "{} uygulamasını kaldır"
+
+msgid "Run the {} uninstaller"
+msgstr "{} kaldırma programını çalıştır"
+
+msgid "Stop and disable the {} service"
+msgstr "{} servisini durdur ve devre dışı bırak"
+
+msgid "Delete the scheduled task {}"
+msgstr "{} zamanlanmış görevini sil"
+
+msgid "Delete the folder {}"
+msgstr "{} klasörünü sil"
+
+msgid "the uninstaller ended with code {}"
+msgstr "kaldırma programı {} koduyla bitti"
+
+msgid "failed"
+msgstr "başarısız"
+
+msgid "CPU-heavy"
+msgstr "CPU ağırlıklı"
+
+msgid "GPU-heavy"
+msgstr "GPU ağırlıklı"
+
+msgid "Starting…"
+msgstr "Başlıyor…"
+
+msgid "Fan control on"
+msgstr "Fan kontrolü açık"
+
+msgid "Full speed: critical temperature"
+msgstr "Tam hız: kritik sıcaklık"
+
+msgid "BIOS automatic fans"
+msgstr "Fanlar BIOS otomatikte"
+
+msgid "Monitoring only"
+msgstr "Yalnızca izleme"
+
+msgid "HP BIOS interface not found"
+msgstr "HP BIOS arayüzü bulunamadı"
+
+msgid "fans and CPU limits"
+msgstr "fanlar ve CPU sınırları"
+
+msgid "CPU limits"
+msgstr "CPU sınırları"
+
+msgid "GPU clocks"
+msgstr "GPU saat hızları"
+
+msgid "fans"
+msgstr "fanlar"
+
+msgid "Mode and profile"
+msgstr "Mod ve profil"
+
+msgid "Input latency"
+msgstr "Giriş gecikmesi"
+
+msgid "CPU temperature"
+msgstr "CPU sıcaklığı"
+
+msgid "CPU load"
+msgstr "CPU yükü"
+
+msgid "CPU power"
+msgstr "CPU gücü"
+
+msgid "GPU temperature"
+msgstr "GPU sıcaklığı"
+
+msgid "GPU load"
+msgstr "GPU yükü"
+
+msgid "GPU power"
+msgstr "GPU gücü"
+
+msgid "Fan speed"
+msgstr "Fan hızı"

@@ -143,6 +143,11 @@ impl ProcessWatcher {
         self.known = current;
         self.known.values().filter_map(|(_, path)| path.clone()).collect()
     }
+
+    /// The processes seen by the last [`Self::running`] call: id, program file name and full path.
+    pub fn processes(&self) -> impl Iterator<Item = (u32, &str, Option<&str>)> {
+        self.known.iter().map(|(&pid, (name, path))| (pid, name.as_str(), path.as_deref()))
+    }
 }
 
 fn process_path(pid: u32) -> Option<String> {

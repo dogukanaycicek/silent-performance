@@ -25,17 +25,19 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 - GPU power level (80 W / 100 W) and a soft temperature target (70–85 °C): fans first, then small clock reductions
 - Game detection: games in Steam, Epic, GOG and Xbox app folders switch to their profile when they start and back when they close; the profile picked during a game is remembered for it
 - In-game overlay (Ctrl+Shift+O) that does not inject into the game: position, layout, size, colors and shown values are adjustable, and FPS is counted for DirectX 10, 11 and 12 games
+- Input latency in the overlay and the quick menu, for games with NVIDIA Reflex (the "PC Latency" of NVIDIA's own overlay)
 - Quick menu (Ctrl+Shift+M) over the game: modes, profiles, live values and graphs
 - Mode shortcuts: Ctrl+Shift+1/2/3/4 for Quiet, Balanced, Game and Max
+- Efficiency mode for background apps while a game runs: they get less CPU time and give up memory before the game does; apps playing sound are left alone
+- Warning when other tuning software (OMEN Gaming Hub, UXTU, MSI Afterburner, OmenMon) is running, and a helper that removes it after showing every step
+- English and Turkish interface, following the Windows language by default
 - Starts with Windows in the tray without a UAC prompt
 
-> The overlay is visible in windowed and borderless games, not in exclusive full screen. If multiplane overlay (MPO) is turned off in Windows (`OverlayTestMode` under `HKLM\SOFTWARE\Microsoft\Windows\Dwm`), any window over a game, this overlay included, costs some FPS and adds input lag.
+> The overlay is visible in windowed and borderless games, not in exclusive full screen. If multiplane overlay (MPO) is turned off in Windows (`OverlayTestMode` under `HKLM\SOFTWARE\Microsoft\Windows\Dwm`), any window over a game, this overlay included, costs some FPS and adds input lag. The Overlay tab says so when it is off.
 
 ## Planned features
 
-- Input latency readout in the overlay
-- Conflict detector and clean uninstall helper for overlapping tools
-- Windows efficiency mode and memory trimming for background apps while gaming
+- A separate, gentler fan curve for the CPU temperature
 - GPU memory overclock and undervolt page with explanations
 - Keyboard lighting
 

@@ -12,6 +12,22 @@ export struct ProfileItem {
     name: string,
 }
 
+// Other tuning software that can be removed.
+export struct RemovableItem {
+    index: int,
+    name: string,
+    detail: string,
+}
+
+// One step of removing it; `result` is filled in once it ran.
+export struct RemovalStep {
+    index: int,
+    text: string,
+    chosen: bool,
+    result: string,
+    failed: bool,
+}
+
 export struct GameItem {
     path: string,
     name: string,
@@ -60,8 +76,8 @@ component ProfileActions inherits HorizontalLayout {
     callback reset();
     callback delete();
     Rectangle { }
-    if root.builtin: Button { text: "Reset to default"; clicked => { root.reset(); } }
-    if !root.builtin: Button { text: "Delete profile"; clicked => { root.delete(); } }
+    if root.builtin: Button { text: @tr("Reset to default"); clicked => { root.reset(); } }
+    if !root.builtin: Button { text: @tr("Delete profile"); clicked => { root.delete(); } }
 }
 
 // A row of color dots to pick from; `selected` is -1 when the color is none of them.
@@ -213,6 +229,27 @@ export component AppWindow inherits Window {
     callback overlay-opacity-changed(float);
     callback overlay-item-toggled(int, bool);
 
+    // Other tuning software running now ("" when none), and whether the warning was hidden.
+    in property <string> conflicts;
+    in-out property <bool> conflicts-hidden;
+    // Multiplane overlay is turned off in Windows.
+    in property <bool> mpo-off;
+    in-out property <bool> background-relief: true;
+    callback background-relief-toggled(bool);
+    in property <int> language-index;
+    callback language-chosen(int);
+    // Removing other tuning software: the list, and the steps of the one being removed (-1: none).
+    in property <[RemovableItem]> removables;
+    in property <int> removing: -1;
+    in property <string> removing-name;
+    in property <[RemovalStep]> removal-steps;
+    in property <bool> removal-running;
+    in property <bool> removal-done;
+    callback removal-open(int);
+    callback removal-step-toggled(int, bool);
+    callback removal-start();
+    callback removal-close();
+
     function send-performance() {
         root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock);
     }
@@ -240,18 +277,34 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding: 10px;
                 spacing: 8px;
-                Text { text: "Fan and power control need administrator rights."; wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; }
-                Button { text: "Restart as administrator"; clicked => { root.restart-as-admin(); } }
+                Text { text: @tr("Fan and power control need administrator rights."); wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; }
+                Button { text: @tr("Restart as administrator"); clicked => { root.restart-as-admin(); } }
+            }
+        }
+
+        if root.conflicts != "" && !root.conflicts-hidden: Rectangle {
+            border-radius: 10px;
+            background: Palette.alternate-background;
+            border-width: 1px;
+            border-color: #d97706;
+            HorizontalLayout {
+                padding: 10px;
+                spacing: 8px;
+                Text {
+                    text: @tr("Other tuning software is running: {}. It can change the same settings; this app sets its own back, but the two may take turns. It can be removed in Settings.", root.conflicts);
+                    wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; horizontal-stretch: 1;
+                }
+                Button { text: @tr("Hide"); clicked => { root.conflicts-hidden = true; } }
             }
         }
 
         // Mode, then the profiles inside it.
         HorizontalLayout {
             spacing: 8px;
-            Button { text: "Quiet"; primary: root.active-mode == 0; clicked => { root.adding-profile = false; root.mode-selected(0); } }
-            Button { text: "Balanced"; primary: root.active-mode == 1; clicked => { root.adding-profile = false; root.mode-selected(1); } }
-            Button { text: "Game"; primary: root.active-mode == 2; clicked => { root.adding-profile = false; root.mode-selected(2); } }
-            Button { text: "Max"; primary: root.active-mode == 3; clicked => { root.adding-profile = false; root.mode-selected(3); } }
+            Button { text: @tr("Quiet"); primary: root.active-mode == 0; clicked => { root.adding-profile = false; root.mode-selected(0); } }
+            Button { text: @tr("Balanced"); primary: root.active-mode == 1; clicked => { root.adding-profile = false; root.mode-selected(1); } }
+            Button { text: @tr("Game"); primary: root.active-mode == 2; clicked => { root.adding-profile = false; root.mode-selected(2); } }
+            Button { text: @tr("Max"); primary: root.active-mode == 3; clicked => { root.adding-profile = false; root.mode-selected(3); } }
         }
         if !root.adding-profile: HorizontalLayout {
             spacing: 6px;
@@ -261,26 +314,26 @@ export component AppWindow inherits Window {
                 clicked => { root.profile-chosen(profile.id); }
             }
             Rectangle { }
-            Button { text: "+ New profile"; clicked => { root.adding-profile = true; } }
+            Button { text: @tr("+ New profile"); clicked => { root.adding-profile = true; } }
         }
         if root.adding-profile: HorizontalLayout {
             spacing: 6px;
             new-name := LineEdit {
-                placeholder-text: "Name for a copy of \"" + root.active-profile-name + "\"";
+                placeholder-text: @tr("Name for a copy of \"{}\"", root.active-profile-name);
                 accepted(text) => { if (text != "") { root.save-as-new(text); root.adding-profile = false; } }
             }
             Button {
-                text: "Save";
+                text: @tr("Save");
                 primary: true;
                 enabled: new-name.text != "";
                 clicked => { root.save-as-new(new-name.text); root.adding-profile = false; }
             }
-            Button { text: "Cancel"; clicked => { root.adding-profile = false; } }
+            Button { text: @tr("Cancel"); clicked => { root.adding-profile = false; } }
         }
 
         TabWidget {
             Tab {
-                title: "Overview";
+                title: @tr("Overview");
                 VerticalLayout {
                     padding-top: 8px;
                     spacing: 8px;
@@ -292,16 +345,16 @@ export component AppWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: 8px;
-                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Fans"; value: root.fan-main; detail: root.fan-detail; }
-                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Memory"; value: root.memory-main; detail: root.memory-detail; }
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("Fans"); value: root.fan-main; detail: root.fan-detail; }
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("Memory"); value: root.memory-main; detail: root.memory-detail; }
                     }
                     Panel {
                         height: 120px;
                         Text {
                             x: 10px; y: 6px; font-size: 11px; color: Palette.foreground;
                             opacity: chart-hover.has-hover ? 1.0 : 0.7;
-                            text: !chart-hover.has-hover ? "Temperature, last 2 minutes (30–100 °C)"
-                                : (root.hover-seconds-ago == 0 ? "Now" : root.hover-seconds-ago + " s ago")
+                            text: !chart-hover.has-hover ? @tr("Temperature, last 2 minutes (30–100 °C)")
+                                : (root.hover-seconds-ago == 0 ? @tr("Now") : @tr("{} s ago", root.hover-seconds-ago))
                                     + ":  CPU " + (root.hover-cpu-index >= 0 ? round(root.cpu-values[root.hover-cpu-index]) + " °C" : "--")
                                     + "  ·  GPU " + (root.hover-gpu-index >= 0 ? round(root.gpu-values[root.hover-gpu-index]) + " °C" : "--");
                         }
@@ -327,7 +380,7 @@ export component AppWindow inherits Window {
             }
 
             Tab {
-                title: "Fans";
+                title: @tr("Fans");
                 VerticalLayout {
                     padding-top: 8px;
                     spacing: 8px;
@@ -336,51 +389,49 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 6px;
                             HorizontalLayout {
-                                Text { text: "Fan curve · " + root.active-profile-name; font-weight: 500; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
+                                Text { text: @tr("Fan curve · {}", root.active-profile-name); font-weight: 500; color: Palette.foreground; vertical-alignment: center; overflow: elide; }
                                 Rectangle { }
                                 Switch {
-                                    text: "Fan control";
+                                    text: @tr("Fan control");
                                     checked <=> root.fan-control;
                                     toggled => { root.fan-control-toggled(self.checked); }
                                 }
                             }
                             SettingRow {
-                                label: "Lowest speed"; minimum: 1500; maximum: 5900; value <=> root.min-rpm;
+                                label: @tr("Lowest speed"); minimum: 1500; maximum: 5900; value <=> root.min-rpm;
                                 value-text: round(root.min-rpm / 100) * 100 + " rpm";
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
-                                label: "Highest speed"; minimum: 1500; maximum: 5900; value <=> root.max-rpm;
+                                label: @tr("Highest speed"); minimum: 1500; maximum: 5900; value <=> root.max-rpm;
                                 value-text: round(root.max-rpm / 100) * 100 + " rpm";
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
-                                label: "Speed up from"; minimum: 40; maximum: 85; value <=> root.start-c;
+                                label: @tr("Speed up from"); minimum: 40; maximum: 85; value <=> root.start-c;
                                 value-text: round(root.start-c) + " °C";
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
-                                label: "Highest speed at"; minimum: 45; maximum: 95; value <=> root.full-c;
+                                label: @tr("Highest speed at"); minimum: 45; maximum: 95; value <=> root.full-c;
                                 value-text: round(root.full-c) + " °C";
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             Hint {
-                                text: "Fans run at " + round(root.min-rpm / 100) * 100 + " rpm up to " + round(root.start-c)
-                                    + " °C, then speed up gradually and reach " + round(root.max-rpm / 100) * 100 + " rpm at "
-                                    + round(root.full-c) + " °C. The hotter of CPU and GPU decides. These set fan speed only, not temperature limits.";
+                                text: @tr("Fans run at {} rpm up to {} °C, then speed up gradually and reach {} rpm at {} °C. The hotter of CPU and GPU decides. These set fan speed only, not temperature limits.",
+                                    round(root.min-rpm / 100) * 100, round(root.start-c), round(root.max-rpm / 100) * 100, round(root.full-c));
                             }
                             SettingRow {
-                                label: "Overheat boost"; minimum: 1500; maximum: 5900; value <=> root.boost-rpm;
-                                value-text: root.boost-on ? round(root.boost-rpm / 100) * 100 + " rpm" : "Off";
+                                label: @tr("Overheat boost"); minimum: 1500; maximum: 5900; value <=> root.boost-rpm;
+                                value-text: root.boost-on ? round(root.boost-rpm / 100) * 100 + " rpm" : @tr("Off");
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             Hint {
                                 text: root.boost-on
-                                    ? "If the GPU stays at its temperature target for 10 seconds although its clock is already lowered, fans may go up to "
-                                        + round(root.boost-rpm / 100) * 100 + " rpm for at most 45 seconds, then not again for 2 minutes."
-                                    : "Off: fans never go above the highest speed, except the safety below. Slide above the highest speed to allow a short boost.";
+                                    ? @tr("If the GPU stays at its temperature target for 10 seconds although its clock is already lowered, fans may go up to {} rpm for at most 45 seconds, then not again for 2 minutes.", round(root.boost-rpm / 100) * 100)
+                                    : @tr("Off: fans never go above the highest speed, except the safety below. Slide above the highest speed to allow a short boost.");
                             }
-                            Hint { text: "Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed."; }
+                            Hint { text: @tr("Safety: above 100 °C CPU or 86 °C GPU for 3 seconds, fans go to full speed."); }
                         }
                     }
                     ProfileActions {
@@ -393,7 +444,7 @@ export component AppWindow inherits Window {
             }
 
             Tab {
-                title: "Performance";
+                title: @tr("Performance");
                 VerticalLayout {
                     padding-top: 8px;
                     spacing: 8px;
@@ -401,43 +452,43 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 12px;
                             spacing: 6px;
-                            Text { text: "Performance · " + root.active-profile-name; font-weight: 500; color: Palette.foreground; overflow: elide; }
+                            Text { text: @tr("Performance · {}", root.active-profile-name); font-weight: 500; color: Palette.foreground; overflow: elide; }
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: "HP mode"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
-                                Button { text: "Balanced"; primary: root.perf-bios-mode == 0; clicked => { root.perf-bios-mode = 0; root.send-performance(); } }
-                                Button { text: "Performance"; primary: root.perf-bios-mode == 1; clicked => { root.perf-bios-mode = 1; root.send-performance(); } }
-                                Button { text: "Cool"; primary: root.perf-bios-mode == 2; clicked => { root.perf-bios-mode = 2; root.send-performance(); } }
+                                Text { text: @tr("HP mode"); width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                Button { text: @tr("Balanced"); primary: root.perf-bios-mode == 0; clicked => { root.perf-bios-mode = 0; root.send-performance(); } }
+                                Button { text: @tr("Performance"); primary: root.perf-bios-mode == 1; clicked => { root.perf-bios-mode = 1; root.send-performance(); } }
+                                Button { text: @tr("Cool"); primary: root.perf-bios-mode == 2; clicked => { root.perf-bios-mode = 2; root.send-performance(); } }
                             }
                             Text { text: "CPU"; font-size: 12px; color: Palette.foreground; opacity: 0.7; }
                             SettingRow {
-                                label: "Power limit"; minimum: 10; maximum: 65; value <=> root.perf-cpu-w;
+                                label: @tr("Power limit"); minimum: 10; maximum: 65; value <=> root.perf-cpu-w;
                                 value-text: round(root.perf-cpu-w) + " W";
                                 edited => { root.send-performance(); }
                             }
                             SettingRow {
-                                label: "Temperature limit"; minimum: 70; maximum: 105; value <=> root.perf-cpu-c;
+                                label: @tr("Temperature limit"); minimum: 70; maximum: 105; value <=> root.perf-cpu-c;
                                 value-text: round(root.perf-cpu-c) + " °C";
                                 edited => { root.send-performance(); }
                             }
-                            Hint { text: "Above the power limit the CPU slows down; at the temperature limit it slows down to stay there. HP's own setting is 65 W and 95 °C."; }
+                            Hint { text: @tr("Above the power limit the CPU slows down; at the temperature limit it slows down to stay there. HP's own setting is 65 W and 95 °C."); }
                             Text { text: "GPU"; font-size: 12px; color: Palette.foreground; opacity: 0.7; }
                             Switch {
-                                text: "Dynamic Boost (up to 100 W instead of 80 W)";
+                                text: @tr("Dynamic Boost (up to 100 W instead of 80 W)");
                                 checked <=> root.perf-gpu-boost;
                                 toggled => { root.send-performance(); }
                             }
                             SettingRow {
-                                label: "Temperature target"; minimum: 70; maximum: 85; value <=> root.perf-gpu-target;
+                                label: @tr("Temperature target"); minimum: 70; maximum: 85; value <=> root.perf-gpu-target;
                                 value-text: round(root.perf-gpu-target) + " °C";
                                 edited => { root.send-performance(); }
                             }
                             SettingRow {
-                                label: "Clock limit"; minimum: 900; maximum: 2100; value <=> root.perf-gpu-clock;
-                                value-text: root.perf-gpu-clock >= 2075 ? "No limit" : round(root.perf-gpu-clock / 50) * 50 + " MHz";
+                                label: @tr("Clock limit"); minimum: 900; maximum: 2100; value <=> root.perf-gpu-clock;
+                                value-text: root.perf-gpu-clock >= 2075 ? @tr("No limit") : round(root.perf-gpu-clock / 50) * 50 + " MHz";
                                 edited => { root.send-performance(); }
                             }
-                            Hint { text: "Above the temperature target the app lowers the GPU clock in small steps instead of letting the BIOS cut it hard at 87 °C, and lifts it again once the GPU cools down."; }
+                            Hint { text: @tr("Above the temperature target the app lowers the GPU clock in small steps instead of letting the BIOS cut it hard at 87 °C, and lifts it again once the GPU cools down."); }
                         }
                     }
                     ProfileActions {
@@ -450,7 +501,7 @@ export component AppWindow inherits Window {
             }
 
             Tab {
-                title: "Games";
+                title: @tr("Games");
                 VerticalLayout {
                     padding-top: 8px;
                     spacing: 8px;
@@ -461,10 +512,16 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 spacing: 8px;
                                 Text { text: root.game-status; font-weight: 500; color: Palette.foreground; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
-                                Button { text: "Add game…"; clicked => { root.add-game(); } }
-                                Button { text: "Refresh"; clicked => { root.refresh-games(); } }
+                                Button { text: @tr("Add game…"); clicked => { root.add-game(); } }
+                                Button { text: @tr("Refresh"); clicked => { root.refresh-games(); } }
                             }
-                            Hint { text: "Games in Steam, Epic, GOG and Xbox app folders are found automatically. When a game starts, the app switches to its profile; the profile you pick while it runs is remembered for it. When the game closes, the app goes back to the profile from before."; }
+                            Hint { text: @tr("Games in Steam, Epic, GOG and Xbox app folders are found automatically. When a game starts, the app switches to its profile; the profile you pick while it runs is remembered for it. When the game closes, the app goes back to the profile from before."); }
+                            Switch {
+                                text: @tr("Efficiency mode for background apps during games");
+                                checked <=> root.background-relief;
+                                toggled => { root.background-relief-toggled(self.checked); }
+                            }
+                            Hint { text: @tr("Open apps get less CPU time, and when memory runs short Windows takes it from them before the game. Apps playing sound (voice chat, music) and recording tools are left alone. Everything goes back to normal when the game closes."); }
                         }
                     }
                     Panel {
@@ -494,9 +551,9 @@ export component AppWindow inherits Window {
                                     current-index: game.profile-index;
                                     selected => { root.game-profile-chosen(game.path, self.current-index); }
                                 }
-                                if game.manual: Button { text: "Remove"; clicked => { root.remove-game(game.path); } }
+                                if game.manual: Button { text: @tr("Remove"); clicked => { root.remove-game(game.path); } }
                                 if !game.manual: Button {
-                                    text: game.not-a-game ? "It's a game" : "Not a game";
+                                    text: game.not-a-game ? @tr("It's a game") : @tr("Not a game");
                                     clicked => { root.game-not-a-game(game.path, !game.not-a-game); }
                                 }
                             }
@@ -507,7 +564,7 @@ export component AppWindow inherits Window {
             }
 
             Tab {
-                title: "Overlay";
+                title: @tr("Overlay");
                 ScrollView {
                     content-width: self.visible-width;
                     content-height: overlay-page.preferred-height;
@@ -520,11 +577,15 @@ export component AppWindow inherits Window {
                                 padding: 12px;
                                 spacing: 6px;
                                 Switch {
-                                    text: "Show the overlay (Ctrl+Shift+O)";
+                                    text: @tr("Show the overlay (Ctrl+Shift+O)");
                                     checked <=> root.overlay-on;
                                     toggled => { root.overlay-toggled(self.checked); }
                                 }
-                                Hint { text: "A small readout over games in windowed and borderless mode (not exclusive full screen). Clicks go through it. Turn it on to see your changes right away."; }
+                                Hint { text: @tr("A small readout over games in windowed and borderless mode (not exclusive full screen). Clicks go through it. Turn it on to see your changes right away."); }
+                                if root.mpo-off: Hint {
+                                    color: #e0a040;
+                                    text: @tr("Multiplane overlay (MPO) is turned off in Windows on this PC, so any window over a game, this overlay included, costs some FPS and adds input lag. To turn it on, delete the value OverlayTestMode under HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm and restart the PC.");
+                                }
                             }
                         }
                         Panel {
@@ -533,43 +594,43 @@ export component AppWindow inherits Window {
                                 spacing: 6px;
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: "Top of screen"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
-                                    Button { text: "Left"; primary: root.overlay-corner == 0; clicked => { root.overlay-corner-chosen(0); } }
-                                    Button { text: "Center"; primary: root.overlay-corner == 1; clicked => { root.overlay-corner-chosen(1); } }
-                                    Button { text: "Right"; primary: root.overlay-corner == 2; clicked => { root.overlay-corner-chosen(2); } }
+                                    Text { text: @tr("Top of screen"); width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Button { text: @tr("Left"); primary: root.overlay-corner == 0; clicked => { root.overlay-corner-chosen(0); } }
+                                    Button { text: @tr("Center"); primary: root.overlay-corner == 1; clicked => { root.overlay-corner-chosen(1); } }
+                                    Button { text: @tr("Right"); primary: root.overlay-corner == 2; clicked => { root.overlay-corner-chosen(2); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: "Bottom of screen"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
-                                    Button { text: "Left"; primary: root.overlay-corner == 3; clicked => { root.overlay-corner-chosen(3); } }
-                                    Button { text: "Center"; primary: root.overlay-corner == 4; clicked => { root.overlay-corner-chosen(4); } }
-                                    Button { text: "Right"; primary: root.overlay-corner == 5; clicked => { root.overlay-corner-chosen(5); } }
+                                    Text { text: @tr("Bottom of screen"); width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Button { text: @tr("Left"); primary: root.overlay-corner == 3; clicked => { root.overlay-corner-chosen(3); } }
+                                    Button { text: @tr("Center"); primary: root.overlay-corner == 4; clicked => { root.overlay-corner-chosen(4); } }
+                                    Button { text: @tr("Right"); primary: root.overlay-corner == 5; clicked => { root.overlay-corner-chosen(5); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Text { text: "Layout"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
-                                    Button { text: "Side by side"; primary: !root.overlay-stacked; clicked => { root.overlay-stacked = false; root.overlay-layout-chosen(false, root.overlay-grouped); } }
-                                    Button { text: "Stacked"; primary: root.overlay-stacked; clicked => { root.overlay-stacked = true; root.overlay-layout-chosen(true, root.overlay-grouped); } }
+                                    Text { text: @tr("Layout"); width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Button { text: @tr("Side by side"); primary: !root.overlay-stacked; clicked => { root.overlay-stacked = false; root.overlay-layout-chosen(false, root.overlay-grouped); } }
+                                    Button { text: @tr("Stacked"); primary: root.overlay-stacked; clicked => { root.overlay-stacked = true; root.overlay-layout-chosen(true, root.overlay-grouped); } }
                                     Rectangle { }
                                 }
                                 Switch {
-                                    text: "Group by part (CPU 65° 40%)";
+                                    text: @tr("Group by part (CPU 65° 40%)");
                                     checked <=> root.overlay-grouped;
                                     toggled => { root.overlay-layout-chosen(root.overlay-stacked, self.checked); }
                                 }
                                 SettingRow {
-                                    label: "Text size"; minimum: 10; maximum: 32; value <=> root.overlay-size;
+                                    label: @tr("Text size"); minimum: 10; maximum: 32; value <=> root.overlay-size;
                                     value-text: round(root.overlay-size) + " px";
                                     edited => { root.overlay-size-changed(root.overlay-size); }
                                 }
                                 Switch {
-                                    text: "Bold text";
+                                    text: @tr("Bold text");
                                     checked <=> root.overlay-bold;
                                     toggled => { root.overlay-bold-toggled(self.checked); }
                                 }
                                 SettingRow {
-                                    label: "Gap to the edge"; minimum: 0; maximum: 40; value <=> root.overlay-edge;
-                                    value-text: round(root.overlay-edge) == 0 ? "None" : round(root.overlay-edge) + " px";
+                                    label: @tr("Gap to the edge"); minimum: 0; maximum: 40; value <=> root.overlay-edge;
+                                    value-text: round(root.overlay-edge) == 0 ? @tr("None") : round(root.overlay-edge) + " px";
                                     edited => { root.overlay-edge-changed(root.overlay-edge); }
                                 }
                             }
@@ -580,17 +641,17 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "Text color"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Text { text: @tr("Text color"); width: 130px; vertical-alignment: center; color: Palette.foreground; }
                                     Swatches { colors: root.text-colors; selected: root.text-color-index; chosen(i) => { root.overlay-text-color-chosen(i); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "Background"; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+                                    Text { text: @tr("Background"); width: 130px; vertical-alignment: center; color: Palette.foreground; }
                                     Swatches { colors: root.background-colors; selected: root.background-color-index; chosen(i) => { root.overlay-background-color-chosen(i); } }
                                 }
                                 SettingRow {
-                                    label: "Background opacity"; minimum: 0; maximum: 100; value <=> root.background-opacity;
-                                    value-text: round(root.background-opacity) == 0 ? "None" : round(root.background-opacity) + " %";
+                                    label: @tr("Background opacity"); minimum: 0; maximum: 100; value <=> root.background-opacity;
+                                    value-text: round(root.background-opacity) == 0 ? @tr("None") : round(root.background-opacity) + " %";
                                     edited => { root.overlay-opacity-changed(root.background-opacity); }
                                 }
                             }
@@ -599,7 +660,7 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 padding: 12px;
                                 spacing: 4px;
-                                Text { text: "Show"; font-weight: 500; color: Palette.foreground; }
+                                Text { text: @tr("Show"); font-weight: 500; color: Palette.foreground; }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     VerticalLayout {
@@ -620,7 +681,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                 }
-                                Hint { text: "FPS is counted for DirectX 10, 11 and 12 games."; }
+                                Hint { text: @tr("FPS is counted for DirectX 10, 11 and 12 games."); }
                             }
                         }
                     }
@@ -628,32 +689,107 @@ export component AppWindow inherits Window {
             }
 
             Tab {
-                title: "Settings";
-                VerticalLayout {
+                title: @tr("Settings");
+                ScrollView {
+                    content-width: self.visible-width;
+                    content-height: settings-page.preferred-height;
+                    settings-page := VerticalLayout {
                     padding-top: 8px;
+                    padding-right: 10px;
                     spacing: 8px;
+                    Panel {
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            Text { text: @tr("Language"); vertical-alignment: center; color: Palette.foreground; horizontal-stretch: 1; }
+                            ComboBox {
+                                width: 220px;
+                                model: [@tr("Windows language"), "English", "Türkçe"];
+                                current-index: root.language-index;
+                                selected => { root.language-chosen(self.current-index); }
+                            }
+                        }
+                    }
                     Panel {
                         VerticalLayout {
                             padding: 12px;
                             spacing: 6px;
                             Switch {
-                                text: "Start with Windows (in the tray, no UAC prompt)";
+                                text: @tr("Start with Windows (in the tray, no UAC prompt)");
                                 checked <=> root.start-with-windows;
                                 toggled => { root.start-with-windows-toggled(self.checked); }
                             }
-                            Hint { text: "Open the app any time from the Start menu (\"Silent Performance\") without a UAC prompt."; }
+                            Hint { text: @tr("Open the app any time from the Start menu (\"Silent Performance\") without a UAC prompt."); }
                         }
                     }
                     Panel {
                         VerticalLayout {
                             padding: 12px;
                             spacing: 6px;
-                            Text { text: "Shortcuts (also while gaming)"; font-weight: 500; color: Palette.foreground; }
-                            Hint { text: "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."; }
+                            Text { text: @tr("Shortcuts (also while gaming)"); font-weight: 500; color: Palette.foreground; }
+                            Hint { text: @tr("Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."); }
                             Hint { text: root.shortcut-problem; visible: root.shortcut-problem != ""; color: #e0a040; }
                         }
                     }
-                    Rectangle { }
+                    Panel {
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            Text { text: @tr("Other tuning software"); font-weight: 500; color: Palette.foreground; }
+                            if root.removables.length == 0: Hint { text: @tr("None of the known tools (OMEN Gaming Hub, Universal x86 Tuning Utility, MSI Afterburner, RivaTuner) is installed."); }
+                            if root.removing < 0: VerticalLayout {
+                                spacing: 6px;
+                                for tool in root.removables: HorizontalLayout {
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        Text { text: tool.name; color: Palette.foreground; overflow: elide; }
+                                        Hint { text: tool.detail; visible: tool.detail != ""; }
+                                    }
+                                    Button { text: @tr("Remove…"); clicked => { root.removal-open(tool.index); } }
+                                }
+                            }
+                            if root.removing >= 0: VerticalLayout {
+                                spacing: 6px;
+                                Hint { text: @tr("Removing {}: these steps run in this order. Untick anything to keep. Services are only disabled, so they can be turned back on.", root.removing-name); }
+                                for step in root.removal-steps: HorizontalLayout {
+                                    spacing: 8px;
+                                    CheckBox {
+                                        text: step.text;
+                                        checked: step.chosen;
+                                        enabled: !root.removal-running && !root.removal-done;
+                                        horizontal-stretch: 1;
+                                        toggled => { root.removal-step-toggled(step.index, self.checked); }
+                                    }
+                                    Text {
+                                        text: step.result;
+                                        color: step.failed ? #e0a040 : Palette.foreground;
+                                        opacity: step.failed ? 1.0 : 0.7;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        max-width: 200px;
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: end;
+                                    if !root.removal-done: Button {
+                                        text: root.removal-running ? @tr("Removing…") : @tr("Remove selected");
+                                        primary: true;
+                                        enabled: !root.removal-running;
+                                        clicked => { root.removal-start(); }
+                                    }
+                                    Button {
+                                        text: root.removal-done ? @tr("Close") : @tr("Cancel");
+                                        enabled: !root.removal-running;
+                                        clicked => { root.removal-close(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    }
                 }
             }
         }
@@ -766,7 +902,7 @@ export component QuickMenu inherits Window {
     in property <string> fps-title: "FPS";
     in property <string> fps-legend;
     in property <string> fps-path;
-    in property <string> power-title: "Power";
+    in property <string> power-title: @tr("Power");
     in property <string> power-legend-cpu;
     in property <string> power-legend-gpu;
     in property <string> power-path-cpu;
@@ -802,14 +938,14 @@ export component QuickMenu inherits Window {
                     Text { text: root.active-profile-name; font-size: 16px; font-weight: 600; color: Palette.foreground; overflow: elide; }
                     Text { text: root.subtitle; font-size: 11px; color: Palette.foreground; opacity: 0.7; overflow: elide; }
                 }
-                Button { text: "Close"; clicked => { root.dismiss(); } }
+                Button { text: @tr("Close"); clicked => { root.dismiss(); } }
             }
             HorizontalLayout {
                 spacing: 6px;
-                Button { text: "Quiet"; primary: root.active-mode == 0; clicked => { root.mode-selected(0); } }
-                Button { text: "Balanced"; primary: root.active-mode == 1; clicked => { root.mode-selected(1); } }
-                Button { text: "Game"; primary: root.active-mode == 2; clicked => { root.mode-selected(2); } }
-                Button { text: "Max"; primary: root.active-mode == 3; clicked => { root.mode-selected(3); } }
+                Button { text: @tr("Quiet"); primary: root.active-mode == 0; clicked => { root.mode-selected(0); } }
+                Button { text: @tr("Balanced"); primary: root.active-mode == 1; clicked => { root.mode-selected(1); } }
+                Button { text: @tr("Game"); primary: root.active-mode == 2; clicked => { root.mode-selected(2); } }
+                Button { text: @tr("Max"); primary: root.active-mode == 3; clicked => { root.mode-selected(3); } }
             }
             HorizontalLayout {
                 spacing: 6px;
@@ -828,13 +964,13 @@ export component QuickMenu inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "FPS"; value: root.fps-value; detail: root.fps-detail; }
-                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "Fans"; value: root.fan-value; detail: root.fan-detail; }
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("Fans"); value: root.fan-value; detail: root.fan-detail; }
             }
             HorizontalLayout {
                 spacing: 8px;
                 temp-graph := Graph {
                     horizontal-stretch: 1; min-width: 0px; preferred-width: 100px;
-                    title: "Temperature"; legend-a: root.temp-legend-cpu; legend-b: root.temp-legend-gpu;
+                    title: @tr("Temperature"); legend-a: root.temp-legend-cpu; legend-b: root.temp-legend-gpu;
                     path-a: root.temp-path-cpu; path-b: root.temp-path-gpu;
                 }
                 Graph {
@@ -852,7 +988,7 @@ export component QuickMenu inherits Window {
                 }
                 Graph {
                     horizontal-stretch: 1; min-width: 0px; preferred-width: 100px;
-                    title: "Fans (rpm)"; legend-a: root.fan-legend-cpu; legend-b: root.fan-legend-gpu;
+                    title: @tr("Fans (rpm)"); legend-a: root.fan-legend-cpu; legend-b: root.fan-legend-gpu;
                     path-a: root.fan-path-cpu; path-b: root.fan-path-gpu;
                 }
             }
@@ -881,15 +1017,15 @@ export component AppTray inherits SystemTrayIcon {
     clicked => { root.show-window(); }
 
     Menu {
-        MenuItem { title: "Open"; activated => { root.show-window(); } }
+        MenuItem { title: @tr("Open"); activated => { root.show-window(); } }
         MenuSeparator { }
-        MenuItem { title: (root.active-mode == 0 ? "● " : "    ") + "Quiet"; activated => { root.select-mode(0); } }
-        MenuItem { title: (root.active-mode == 1 ? "● " : "    ") + "Balanced"; activated => { root.select-mode(1); } }
-        MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + "Game"; activated => { root.select-mode(2); } }
-        MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + "Max"; activated => { root.select-mode(3); } }
+        MenuItem { title: (root.active-mode == 0 ? "● " : "    ") + @tr("Quiet"); activated => { root.select-mode(0); } }
+        MenuItem { title: (root.active-mode == 1 ? "● " : "    ") + @tr("Balanced"); activated => { root.select-mode(1); } }
+        MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + @tr("Game"); activated => { root.select-mode(2); } }
+        MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + @tr("Max"); activated => { root.select-mode(3); } }
         MenuSeparator { }
-        MenuItem { title: (root.overlay-on ? "✓ " : "    ") + "Overlay (Ctrl+Shift+O)"; activated => { root.toggle-overlay(); } }
+        MenuItem { title: (root.overlay-on ? "✓ " : "    ") + @tr("Overlay (Ctrl+Shift+O)"); activated => { root.toggle-overlay(); } }
         MenuSeparator { }
-        MenuItem { title: "Quit"; activated => { root.quit(); } }
+        MenuItem { title: @tr("Quit"); activated => { root.quit(); } }
     }
 }
