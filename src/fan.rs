@@ -11,8 +11,11 @@ const RAMP_UP_RPM_PER_S: f32 = 300.0;
 const RAMP_DOWN_RPM_PER_S: f32 = 100.0;
 /// The target must stay lower for this long before the fans start slowing down.
 const DOWN_HOLD_S: u32 = 8;
-/// The BIOS drops a manual level after about 120 s, so it is repeated well before that.
-const RESEND_S: u32 = 40;
+/// The level is repeated this often: well within the BIOS's ~120 s manual-level timeout, and soon
+/// enough to end a change made by other software. OMEN Gaming Hub put the fans on BIOS automatic
+/// for about 50 s when a game started; the fan levels read back from the BIOS jitter too much to
+/// detect that reliably, so a short repeat (as OmenCore does) keeps any such change under 15 s.
+const RESEND_S: u32 = 15;
 
 const EMERGENCY_CPU_C: f32 = 100.0;
 const EMERGENCY_GPU_C: f32 = 86.0;

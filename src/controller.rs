@@ -113,12 +113,16 @@ fn apply_performance(bios: Option<&HpBios>, ryzen: Option<&RyzenSmu>, performanc
     ));
 }
 
+/// Power limit differences up to this are left alone: during games the laptop nudges the CPU limit
+/// by 1–2 W every few seconds (it shifts power between CPU and GPU), which is harmless.
+const CPU_POWER_TOLERANCE_W: f32 = 3.0;
+
 /// True when the CPU limits read back differ from what the profile asks for.
 fn cpu_limits_drifted(table: &PowerTable, performance: &PerformanceProfile) -> bool {
     let watts = performance.cpu_power_w as f32;
-    (table.stapm_limit_w - watts).abs() > 0.5
-        || (table.slow_limit_w - watts).abs() > 0.5
-        || (table.fast_limit_w - watts).abs() > 0.5
+    (table.stapm_limit_w - watts).abs() > CPU_POWER_TOLERANCE_W
+        || (table.slow_limit_w - watts).abs() > CPU_POWER_TOLERANCE_W
+        || (table.fast_limit_w - watts).abs() > CPU_POWER_TOLERANCE_W
         || (table.tctl_limit_c - performance.cpu_temp_c as f32).abs() > 0.5
 }
 
@@ -373,5 +377,26 @@ fn work_loop(
                 fan_boost: boost.active(),
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::builtin_profiles;
+
+    fn table(watts: f32, celsius: f32) -> PowerTable {
+        PowerTable { stapm_limit_w: watts, fast_limit_w: watts, slow_limit_w: watts, tctl_limit_c: celsius, ..Default::default() }
+    }
+
+    #[test]
+    fn small_power_nudges_are_not_drift() {
+        let performance = builtin_profiles().into_iter().find(|p| p.id == "game-gpu").unwrap().performance;
+        let (w, c) = (performance.cpu_power_w as f32, performance.cpu_temp_c as f32);
+        assert!(!cpu_limits_drifted(&table(w, c), &performance));
+        assert!(!cpu_limits_drifted(&table(w + 1.0, c), &performance), "1 W nudge from the laptop");
+        assert!(!cpu_limits_drifted(&table(w + 2.0, c), &performance), "2 W nudge from the laptop");
+        assert!(cpu_limits_drifted(&table(65.0, c), &performance), "HP software's 65 W");
+        assert!(cpu_limits_drifted(&table(w, 90.0), &performance), "temperature limit changed");
     }
 }
