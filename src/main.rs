@@ -169,6 +169,8 @@ fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) 
     window.set_perf_gpu_clock(performance.gpu_clock_limit_mhz as f32);
     window.set_perf_gpu_core_offset(performance.gpu_core_offset_mhz as f32);
     window.set_perf_gpu_memory_offset(performance.gpu_memory_offset_mhz as f32);
+    window.set_perf_gpu_core_offset_saved(performance.gpu_core_offset_mhz as f32);
+    window.set_perf_gpu_memory_offset_saved(performance.gpu_memory_offset_mhz as f32);
 }
 
 /// Shows the active mode, its profiles and the active profile's settings.
@@ -369,7 +371,19 @@ fn show_request_message() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SilentPerformanceShowWindow")) })
 }
 
+/// Asks the running copy to quit the normal way (fans back to automatic, settings saved), for
+/// example before it is updated.
+fn quit_request_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SilentPerformanceQuit")) })
+}
+
 unsafe extern "system" fn signal_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == quit_request_message() {
+        log::write("Quit requested");
+        let _ = slint::quit_event_loop();
+        return LRESULT(0);
+    }
     if message == show_request_message() {
         let handler = SHOW_HANDLER.with(|handler| handler.borrow().clone());
         if let Some(handler) = handler {
@@ -404,6 +418,7 @@ fn create_signal_window() {
             // Both copies run as administrator, but let the message through either way.
             Ok(hwnd) => {
                 let _ = ChangeWindowMessageFilterEx(hwnd, show_request_message(), MSGFLT_ALLOW, None);
+                let _ = ChangeWindowMessageFilterEx(hwnd, quit_request_message(), MSGFLT_ALLOW, None);
             }
             Err(e) => log::write(format!("Could not create the window for a second start: {e}")),
         }
@@ -1092,6 +1107,8 @@ fn main() -> Result<(), slint::PlatformError> {
             config.borrow_mut().update_performance(&active, edited);
             let sanitized = config.borrow().active_profile().performance;
             if let Some(window) = window_weak.upgrade() {
+                window.set_perf_gpu_core_offset_saved(sanitized.gpu_core_offset_mhz as f32);
+                window.set_perf_gpu_memory_offset_saved(sanitized.gpu_memory_offset_mhz as f32);
                 // Keep the GPU clock slider where the user left it unless it was outside the limits.
                 if sanitized.gpu_clock_limit_mhz.abs_diff(edited.gpu_clock_limit_mhz) > 25
                     || sanitized.cpu_power_w != edited.cpu_power_w

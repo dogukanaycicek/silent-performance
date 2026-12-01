@@ -45,7 +45,10 @@ pub fn run(parent_pid: u32) {
         if let Ok(mut device) = nvml.device_by_index(0) {
             let _ = device.reset_gpu_locked_clocks();
             if crate::sensors::gpu_offsets_marked() {
-                let reset = device.set_gpc_clock_vf_offset(0).and_then(|_| device.set_mem_clock_vf_offset(0));
+                use nvml_wrapper::enum_wrappers::device::{Clock, PerformanceState};
+                let reset = device
+                    .set_clock_offset(Clock::Graphics, PerformanceState::Zero, 0)
+                    .and_then(|_| device.set_clock_offset(Clock::Memory, PerformanceState::Zero, 0));
                 match reset {
                     Ok(()) => {
                         crate::sensors::mark_gpu_offsets(false);

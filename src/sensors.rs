@@ -4,7 +4,7 @@
 //! NVIDIA GPU through NVML (`nvml.dll`, shipped with the driver).
 
 use nvml_wrapper::Nvml;
-use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use nvml_wrapper::enum_wrappers::device::{Clock, PerformanceState, TemperatureSensor};
 use nvml_wrapper::enums::device::GpuLockedClocksSetting;
 use windows::Win32::System::Performance::{
     PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY,
@@ -186,18 +186,20 @@ impl Sensors {
     /// Sets the GPU core and memory clock offsets, MHz. Needs administrator rights. They stay
     /// until set again or the driver restarts, so callers reset them (and mark that they are set,
     /// see [`mark_gpu_offsets`], so the watchdog can reset them after a crash).
+    /// They apply to the full-speed state (P0) that games run in.
     pub fn set_gpu_clock_offsets(&self, core: i32, memory: i32) -> Result<(), String> {
         let nvml = self.nvml.as_ref().ok_or("NVIDIA driver not available")?;
-        let device = nvml.device_by_index(0).map_err(|e| e.to_string())?;
-        device.set_gpc_clock_vf_offset(core).map_err(|e| format!("core: {e}"))?;
-        device.set_mem_clock_vf_offset(memory).map_err(|e| format!("memory: {e}"))
+        let mut device = nvml.device_by_index(0).map_err(|e| e.to_string())?;
+        device.set_clock_offset(Clock::Graphics, PerformanceState::Zero, core).map_err(|e| format!("core: {e}"))?;
+        device.set_clock_offset(Clock::Memory, PerformanceState::Zero, memory).map_err(|e| format!("memory: {e}"))
     }
 
     /// GPU core and memory clock offsets in MHz (what overclocking tools such as MSI Afterburner
     /// set); `None` when the driver does not report them. Call only while the GPU is awake.
     pub fn gpu_clock_offsets(&self) -> Option<(i32, i32)> {
         let device = self.nvml.as_ref()?.device_by_index(0).ok()?;
-        Some((device.gpc_clock_vf_offset().ok()?, device.mem_clock_vf_offset().ok()?))
+        let offset = |clock| device.clock_offset(clock, PerformanceState::Zero).ok().map(|o| o.clock_offset_mhz);
+        Some((offset(Clock::Graphics)?, offset(Clock::Memory)?))
     }
 
     /// Limits the GPU core clock (`Some(MHz)`) or removes the limit (`None`). Needs administrator
@@ -223,3 +225,4 @@ impl Sensors {
         MemoryReading { used_mb: total.saturating_sub(available), total_mb: total }
     }
 }
+

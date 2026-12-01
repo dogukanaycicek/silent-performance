@@ -165,6 +165,9 @@ export component AppWindow inherits Window {
     in-out property <float> perf-gpu-clock: 2100;
     in-out property <float> perf-gpu-core-offset;
     in-out property <float> perf-gpu-memory-offset;
+    // The offsets in effect; the sliders above change them only with the section's Save button.
+    in property <float> perf-gpu-core-offset-saved;
+    in property <float> perf-gpu-memory-offset-saved;
     in property <string> gpu-offset-problem;
 
     callback mode-selected(int);
@@ -228,7 +231,12 @@ export component AppWindow inherits Window {
 
     function send-performance() {
         root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock,
-            root.perf-gpu-core-offset, root.perf-gpu-memory-offset);
+            root.perf-gpu-core-offset-saved, root.perf-gpu-memory-offset-saved);
+    }
+
+    function save-gpu-offsets() {
+        root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock,
+            round(root.perf-gpu-core-offset / 5) * 5, round(root.perf-gpu-memory-offset / 50) * 50);
     }
 
     VerticalLayout {
@@ -480,14 +488,32 @@ export component AppWindow inherits Window {
                             SettingRow {
                                 label: @tr("Core clock offset"); minimum: -200; maximum: 200; value <=> root.perf-gpu-core-offset;
                                 value-text: (round(root.perf-gpu-core-offset / 5) * 5 > 0 ? "+" : "") + round(root.perf-gpu-core-offset / 5) * 5 + " MHz";
-                                edited => { root.send-performance(); }
                             }
                             SettingRow {
                                 label: @tr("Memory clock offset"); minimum: 0; maximum: 1500; value <=> root.perf-gpu-memory-offset;
                                 value-text: "+" + round(root.perf-gpu-memory-offset / 50) * 50 + " MHz";
-                                edited => { root.send-performance(); }
                             }
-                            Hint { text: @tr("Higher clocks give more FPS and more heat. Too high makes the game crash or shows wrong colors or dots. Raise them in small steps (core +15 MHz, memory +100 MHz), play for a while after each step, and go one step back at the first problem. Both return to 0 when the app closes."); }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: end;
+                                Button {
+                                    text: @tr("Undo");
+                                    enabled: round(root.perf-gpu-core-offset / 5) * 5 != root.perf-gpu-core-offset-saved
+                                        || round(root.perf-gpu-memory-offset / 50) * 50 != root.perf-gpu-memory-offset-saved;
+                                    clicked => {
+                                        root.perf-gpu-core-offset = root.perf-gpu-core-offset-saved;
+                                        root.perf-gpu-memory-offset = root.perf-gpu-memory-offset-saved;
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Save");
+                                    primary: true;
+                                    enabled: round(root.perf-gpu-core-offset / 5) * 5 != root.perf-gpu-core-offset-saved
+                                        || round(root.perf-gpu-memory-offset / 50) * 50 != root.perf-gpu-memory-offset-saved;
+                                    clicked => { root.save-gpu-offsets(); }
+                                }
+                            }
+                            Hint { text: @tr("Higher clocks give more FPS and more heat. Too high makes the game crash or shows wrong colors or dots. Raise them in small steps (core +15 MHz, memory +100 MHz), save, play for a while after each step, and go one step back at the first problem. Both return to 0 when the app closes."); }
                             Hint { text: @tr("Undervolt: set a clock limit above and raise the core clock offset. The GPU then reaches the limit at a lower voltage, so it runs cooler and quieter at the same speed. For example, a 1650 MHz limit with +150 MHz runs at 1650 MHz on the voltage normally used for 1500 MHz."); }
                             if root.gpu-offset-problem != "": Hint { text: root.gpu-offset-problem; color: #e0a040; }
                         }
