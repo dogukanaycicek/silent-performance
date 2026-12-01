@@ -4,7 +4,9 @@
 //! Scheduler tasks marked "run with highest privileges" start elevated without asking, so:
 //! - `LAUNCH_TASK` has no trigger; the Start menu shortcut runs it (`schtasks /run`).
 //! - `STARTUP_TASK` runs at logon with `--tray` while "Start with Windows" is on.
-//! Both are (re)created while the app runs elevated, so they always point at the current exe.
+//! - `QUIT_TASK` runs a second copy with `--quit`, which asks the running one to quit the normal
+//!   way (for updates). A program without administrator rights cannot signal the app itself.
+//! They are (re)created while the app runs elevated, so they always point at the current exe.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,8 @@ use windows::core::{HSTRING, Interface, PCWSTR};
 pub const LAUNCH_TASK: &str = "Silent Performance";
 pub const STARTUP_TASK: &str = "Silent Performance (startup)";
 pub const TRAY_ARG: &str = "--tray";
+pub const QUIT_TASK: &str = "Silent Performance (quit)";
+pub const QUIT_ARG: &str = "--quit";
 
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -124,6 +128,7 @@ fn create_shortcut(exe: &Path) -> windows::core::Result<()> {
 pub fn install_launcher() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     create_task(LAUNCH_TASK, &exe, "", false).map_err(|e| format!("launch task: {e}"))?;
+    create_task(QUIT_TASK, &exe, QUIT_ARG, false).map_err(|e| format!("quit task: {e}"))?;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok();
     }

@@ -686,6 +686,15 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
+    // Started by the quit task: ask the running copy to quit, then end.
+    if args.get(1).map(String::as_str) == Some(autostart::QUIT_ARG) {
+        unsafe {
+            if let Ok(signal) = FindWindowExW(Some(HWND_MESSAGE), None, SIGNAL_CLASS, PCWSTR::null()) {
+                let _ = PostMessageW(Some(signal), quit_request_message(), WPARAM(0), LPARAM(0));
+            }
+        }
+        return Ok(());
+    }
 
     // The software renderer keeps memory low; this UI does not need a GPU renderer.
     slint::BackendSelector::new().renderer_name("software".into()).select()?;
