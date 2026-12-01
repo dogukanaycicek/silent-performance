@@ -317,6 +317,8 @@ fn work_loop(
         } else if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
             if cpu_limits_drifted(table, &performance) {
                 apply_cpu_limits(r, &performance);
+                // HP's software hands the fans to the BIOS at the same moments: take them back now.
+                fan.resend_now();
                 reapplied_since_log += 1;
                 overrides.push_back(Instant::now());
                 if last_reapply_log.is_none_or(|t| t.elapsed().as_secs() >= CPU_LIMIT_LOG_EVERY_S) {
