@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Com::{
@@ -35,7 +35,6 @@ use silent_performance::hotkeys::{self, Hotkey};
 use silent_performance::overlay::{self, Overlay, OverlayReading};
 use silent_performance::background::Relief;
 use silent_performance::i18n::{self, tr, trf};
-use silent_performance::uninstall::{self, Removable};
 use silent_performance::{autostart, icon, log, power, system_check, tray as tray_icon, watchdog};
 
 thread_local! {
@@ -421,6 +420,29 @@ fn foreground_pid() -> u32 {
         GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
     }
     pid
+}
+
+/// The warning about other programs changing the same settings; empty when there is none.
+/// Windows does not record which program changed them, so the known ones running now are named.
+fn conflict_text(snapshot: &Snapshot, running: &[system_check::Tool]) -> String {
+    let mut parts = Vec::new();
+    if snapshot.cpu_limit_overrides > 0 {
+        parts.push(trf(
+            "Another program keeps changing the CPU limits ({} times in the last 5 minutes); this app sets them back each time.",
+            &[&snapshot.cpu_limit_overrides],
+        ));
+    }
+    if let Some((core, memory)) = snapshot.gpu_clock_offsets.filter(|&(core, memory)| core != 0 || memory != 0) {
+        parts.push(trf(
+            "Another program has changed the GPU clocks (core {} MHz, memory {} MHz), so the temperature target and the clock limit may not work as set.",
+            &[&format!("{core:+}"), &format!("{memory:+}")],
+        ));
+    }
+    if !parts.is_empty() && !running.is_empty() {
+        let names: Vec<&str> = running.iter().map(|t| t.name).collect();
+        parts.push(trf("Tuning software running now: {}.", &[&names.join(", ")]));
+    }
+    parts.join(" ")
 }
 
 /// Lets Windows take back the memory pages the app is not using right now; they return when used.
@@ -1425,143 +1447,11 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
 
-    // Other tuning software: the tools running now (seen every 5 seconds with the game check) and
-    // the ones installed, which can be removed from Settings.
+    // Known tuning software running now (seen every 5 seconds with the game check), named in
+    // the warning about other programs changing the same settings.
     let running_tools: Rc<RefCell<Vec<system_check::Tool>>> = Rc::new(RefCell::new(Vec::new()));
-    let removables: Rc<RefCell<Vec<Removable>>> = Rc::new(RefCell::new(uninstall::installed()));
-    let show_tools: Rc<dyn Fn()> = {
-        let window_weak = window.as_weak();
-        let running_tools = running_tools.clone();
-        let removables = removables.clone();
-        Rc::new(move || {
-            let Some(window) = window_weak.upgrade() else { return };
-            let running = running_tools.borrow();
-            let conflicts: Vec<String> =
-                running.iter().map(|tool| format!("{} ({})", tool.name, tr(tool.changes))).collect();
-            window.set_conflicts(conflicts.join(", ").into());
-            let items: Vec<RemovableItem> = removables
-                .borrow()
-                .iter()
-                .enumerate()
-                .map(|(index, removable)| {
-                    let tool = system_check::TOOLS.iter().find(|t| t.name == removable.name);
-                    let detail = match tool {
-                        Some(tool) if running.contains(tool) => trf("Running now · changes {}", &[&tr(tool.changes)]),
-                        Some(tool) => trf("Installed · changes {}", &[&tr(tool.changes)]),
-                        None => tr("Comes with MSI Afterburner"),
-                    };
-                    RemovableItem { index: index as i32, name: removable.name.into(), detail: detail.into() }
-                })
-                .collect();
-            window.set_removables(ModelRc::new(VecModel::from(items)));
-        })
-    };
-    show_tools();
-
-    // Removing one of them: the steps are listed first and run only after the user approves them.
-    let removal_steps: Rc<RefCell<Vec<uninstall::Step>>> = Rc::new(RefCell::new(Vec::new()));
-    window.on_removal_open({
-        let window_weak = window.as_weak();
-        let removables = removables.clone();
-        let removal_steps = removal_steps.clone();
-        move |index| {
-            let Some(window) = window_weak.upgrade() else { return };
-            let Some(removable) = removables.borrow().get(index as usize).cloned() else { return };
-            let rows: Vec<RemovalStep> = removable
-                .steps
-                .iter()
-                .enumerate()
-                .map(|(i, step)| RemovalStep {
-                    index: i as i32,
-                    text: step.describe().into(),
-                    chosen: true,
-                    result: SharedString::new(),
-                    failed: false,
-                })
-                .collect();
-            *removal_steps.borrow_mut() = removable.steps.clone();
-            window.set_removal_steps(ModelRc::new(VecModel::from(rows)));
-            window.set_removing_name(removable.name.into());
-            window.set_removal_running(false);
-            window.set_removal_done(false);
-            window.set_removing(index);
-        }
-    });
-    window.on_removal_step_toggled({
-        let window_weak = window.as_weak();
-        move |index, chosen| {
-            let Some(window) = window_weak.upgrade() else { return };
-            let steps = window.get_removal_steps();
-            if let Some(mut row) = steps.row_data(index as usize) {
-                row.chosen = chosen;
-                steps.set_row_data(index as usize, row);
-            }
-        }
-    });
-    window.on_removal_start({
-        let window_weak = window.as_weak();
-        let removal_steps = removal_steps.clone();
-        move || {
-            let Some(window) = window_weak.upgrade() else { return };
-            let rows = window.get_removal_steps();
-            let name = window.get_removing_name().to_string();
-            let plan: Vec<(usize, Option<uninstall::Step>)> = removal_steps
-                .borrow()
-                .iter()
-                .enumerate()
-                .map(|(i, step)| (i, rows.row_data(i).filter(|row| row.chosen).map(|_| step.clone())))
-                .collect();
-            window.set_removal_running(true);
-            log::write(format!("Removing {name}"));
-            let weak = window.as_weak();
-            std::thread::spawn(move || {
-                for (index, step) in plan {
-                    let (result, failed) = match step {
-                        None => (tr("Kept"), false),
-                        Some(step) => match uninstall::run(&step) {
-                            Ok(()) => {
-                                log::write(format!("  {}: done", step.describe()));
-                                (tr("Done"), false)
-                            }
-                            Err(e) => {
-                                log::write(format!("  {}: {e}", step.describe()));
-                                (e, true)
-                            }
-                        },
-                    };
-                    let weak = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        let Some(window) = weak.upgrade() else { return };
-                        let rows = window.get_removal_steps();
-                        if let Some(mut row) = rows.row_data(index) {
-                            row.result = result.into();
-                            row.failed = failed;
-                            rows.set_row_data(index, row);
-                        }
-                    });
-                }
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(window) = weak.upgrade() {
-                        window.set_removal_running(false);
-                        window.set_removal_done(true);
-                    }
-                });
-            });
-        }
-    });
-    window.on_removal_close({
-        let window_weak = window.as_weak();
-        let removables = removables.clone();
-        let show_tools = show_tools.clone();
-        move || {
-            let Some(window) = window_weak.upgrade() else { return };
-            if window.get_removal_done() {
-                *removables.borrow_mut() = uninstall::installed();
-                show_tools();
-            }
-            window.set_removing(-1);
-        }
-    });
+    // Whether that warning had something to say at the last check.
+    let conflict_seen = Cell::new(false);
 
     // Efficiency mode for background apps while a game runs.
     let relief = Rc::new(RefCell::new(Relief::default()));
@@ -1587,7 +1477,6 @@ fn main() -> Result<(), slint::PlatformError> {
         let menu_weak = menu.as_weak();
         let refresh = refresh.clone();
         let refresh_games = refresh_games.clone();
-        let show_tools = show_tools.clone();
         move |index| {
             let language = Language::from_index(index);
             config.borrow_mut().language = language;
@@ -1595,7 +1484,6 @@ fn main() -> Result<(), slint::PlatformError> {
             let _ = slint::select_bundled_translation(i18n::set(language));
             refresh();
             refresh_games();
-            show_tools();
             if let Some(window) = window_weak.upgrade() {
                 show_overlay_settings(&window, &config.borrow());
             }
@@ -1631,7 +1519,6 @@ fn main() -> Result<(), slint::PlatformError> {
         let history = history.clone();
         let relief = relief.clone();
         let running_tools = running_tools.clone();
-        let show_tools = show_tools.clone();
         move || {
             let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
             let overlay_on = overlay.as_ref().is_some_and(|o| o.is_visible());
@@ -1784,20 +1671,27 @@ fn main() -> Result<(), slint::PlatformError> {
                     game_event(event);
                 }
 
-                // Other tuning software that started or stopped.
+                // Known tuning software that started or stopped.
                 let tools = system_check::running_tools(watcher.borrow().processes().map(|(_, name, _)| name));
                 if *running_tools.borrow() != tools {
                     let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
-                    let new_tool = tools.iter().any(|t| !running_tools.borrow().contains(t));
                     log::write(match names.is_empty() {
-                        true => "No other tuning software running".to_string(),
-                        false => format!("Other tuning software running: {}", names.join(", ")),
+                        true => "No known tuning software running".to_string(),
+                        false => format!("Tuning software running: {}", names.join(", ")),
                     });
                     *running_tools.borrow_mut() = tools;
-                    show_tools();
-                    if let (true, Some(window)) = (new_tool, window_weak.upgrade()) {
+                }
+                // Another program changing the same settings, whichever it is.
+                if let Some(window) = window_weak.upgrade() {
+                    let text = conflict_text(&snapshot, &running_tools.borrow());
+                    // A warning that comes back after it was gone shows again even if it was hidden.
+                    if !text.is_empty() && !conflict_seen.replace(true) {
                         window.set_conflicts_hidden(false);
                     }
+                    if text.is_empty() {
+                        conflict_seen.set(false);
+                    }
+                    window.set_conflicts(text.into());
                 }
 
                 // Background apps in efficiency mode while a game runs: at its start, then every

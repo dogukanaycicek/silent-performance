@@ -12,22 +12,6 @@ export struct ProfileItem {
     name: string,
 }
 
-// Other tuning software that can be removed.
-export struct RemovableItem {
-    index: int,
-    name: string,
-    detail: string,
-}
-
-// One step of removing it; `result` is filled in once it ran.
-export struct RemovalStep {
-    index: int,
-    text: string,
-    chosen: bool,
-    result: string,
-    failed: bool,
-}
-
 export struct GameItem {
     path: string,
     name: string,
@@ -229,7 +213,7 @@ export component AppWindow inherits Window {
     callback overlay-opacity-changed(float);
     callback overlay-item-toggled(int, bool);
 
-    // Other tuning software running now ("" when none), and whether the warning was hidden.
+    // Another program changing the same settings ("" when none), and whether the warning was hidden.
     in property <string> conflicts;
     in-out property <bool> conflicts-hidden;
     // Multiplane overlay is turned off in Windows.
@@ -238,17 +222,6 @@ export component AppWindow inherits Window {
     callback background-relief-toggled(bool);
     in property <int> language-index;
     callback language-chosen(int);
-    // Removing other tuning software: the list, and the steps of the one being removed (-1: none).
-    in property <[RemovableItem]> removables;
-    in property <int> removing: -1;
-    in property <string> removing-name;
-    in property <[RemovalStep]> removal-steps;
-    in property <bool> removal-running;
-    in property <bool> removal-done;
-    callback removal-open(int);
-    callback removal-step-toggled(int, bool);
-    callback removal-start();
-    callback removal-close();
 
     function send-performance() {
         root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock);
@@ -291,7 +264,7 @@ export component AppWindow inherits Window {
                 padding: 10px;
                 spacing: 8px;
                 Text {
-                    text: @tr("Other tuning software is running: {}. It can change the same settings; this app sets its own back, but the two may take turns. It can be removed in Settings.", root.conflicts);
+                    text: root.conflicts;
                     wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; horizontal-stretch: 1;
                 }
                 Button { text: @tr("Hide"); clicked => { root.conflicts-hidden = true; } }
@@ -729,64 +702,6 @@ export component AppWindow inherits Window {
                             Text { text: @tr("Shortcuts (also while gaming)"); font-weight: 500; color: Palette.foreground; }
                             Hint { text: @tr("Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."); }
                             Hint { text: root.shortcut-problem; visible: root.shortcut-problem != ""; color: #e0a040; }
-                        }
-                    }
-                    Panel {
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 6px;
-                            Text { text: @tr("Other tuning software"); font-weight: 500; color: Palette.foreground; }
-                            if root.removables.length == 0: Hint { text: @tr("None of the known tools (OMEN Gaming Hub, Universal x86 Tuning Utility, MSI Afterburner, RivaTuner) is installed."); }
-                            if root.removing < 0: VerticalLayout {
-                                spacing: 6px;
-                                for tool in root.removables: HorizontalLayout {
-                                    spacing: 8px;
-                                    VerticalLayout {
-                                        horizontal-stretch: 1;
-                                        alignment: center;
-                                        Text { text: tool.name; color: Palette.foreground; overflow: elide; }
-                                        Hint { text: tool.detail; visible: tool.detail != ""; }
-                                    }
-                                    Button { text: @tr("Remove…"); clicked => { root.removal-open(tool.index); } }
-                                }
-                            }
-                            if root.removing >= 0: VerticalLayout {
-                                spacing: 6px;
-                                Hint { text: @tr("Removing {}: these steps run in this order. Untick anything to keep. Services are only disabled, so they can be turned back on.", root.removing-name); }
-                                for step in root.removal-steps: HorizontalLayout {
-                                    spacing: 8px;
-                                    CheckBox {
-                                        text: step.text;
-                                        checked: step.chosen;
-                                        enabled: !root.removal-running && !root.removal-done;
-                                        horizontal-stretch: 1;
-                                        toggled => { root.removal-step-toggled(step.index, self.checked); }
-                                    }
-                                    Text {
-                                        text: step.result;
-                                        color: step.failed ? #e0a040 : Palette.foreground;
-                                        opacity: step.failed ? 1.0 : 0.7;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        max-width: 200px;
-                                    }
-                                }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: end;
-                                    if !root.removal-done: Button {
-                                        text: root.removal-running ? @tr("Removing…") : @tr("Remove selected");
-                                        primary: true;
-                                        enabled: !root.removal-running;
-                                        clicked => { root.removal-start(); }
-                                    }
-                                    Button {
-                                        text: root.removal-done ? @tr("Close") : @tr("Cancel");
-                                        enabled: !root.removal-running;
-                                        clicked => { root.removal-close(); }
-                                    }
-                                }
-                            }
                         }
                     }
                     }

@@ -6,6 +6,7 @@
 //! right away. If the process is killed or crashes, the watchdog process does the same.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -54,6 +55,11 @@ pub struct Snapshot {
     pub gpu_thermal_limited: bool,
     /// True during a short overheat boost above the profile's fan ceiling.
     pub fan_boost: bool,
+    /// How often another program changed the CPU limits in the last 5 minutes (each time set back).
+    pub cpu_limit_overrides: u32,
+    /// GPU core and memory clock offsets in MHz, read every 10 seconds while the GPU is awake.
+    /// This app never sets them, so anything but zero comes from another program.
+    pub gpu_clock_offsets: Option<(i32, i32)>,
 }
 
 /// Removes any GPU clock limit when dropped, so the GPU never stays capped after the app ends.
@@ -137,6 +143,10 @@ pub enum Command {
 /// How often fan speeds are read while nothing shows them. Fan control does not need them: it
 /// sets speeds from temperatures. Reading them takes two BIOS calls.
 const FAN_READ_IDLE_S: u64 = 10;
+/// CPU limit changes by other programs are counted over this many seconds.
+const OVERRIDE_WINDOW_S: u64 = 300;
+/// GPU clock offsets are read this often (seconds).
+const GPU_OFFSETS_EVERY_S: u64 = 10;
 
 /// Hands the fans back to the BIOS when dropped (also during a panic), if the worker had taken them over.
 struct FanGuard<'a> {
@@ -240,6 +250,9 @@ fn work_loop(
     let mut fan_speeds_shown = true;
     let mut fan_rpm: [Option<u32>; 2] = [None, None];
     let mut last_fan_read: Option<Instant> = None;
+    let mut overrides: VecDeque<Instant> = VecDeque::new();
+    let mut gpu_clock_offsets: Option<(i32, i32)> = None;
+    let mut last_offsets_read: Option<Instant> = None;
     loop {
         // Wait for the next tick while handling commands as they arrive.
         loop {
@@ -284,6 +297,7 @@ fn work_loop(
             if cpu_limits_drifted(table, &performance) {
                 apply_cpu_limits(r, &performance);
                 reapplied_since_log += 1;
+                overrides.push_back(Instant::now());
                 if last_reapply_log.is_none_or(|t| t.elapsed().as_secs() >= CPU_LIMIT_LOG_EVERY_S) {
                     log::write(format!(
                         "CPU limits overwritten by other software ({:.0} W / {:.0} °C); re-applied {} time(s) since last note",
@@ -298,6 +312,15 @@ fn work_loop(
         // A sleeping GPU is not read (that would wake it): no temperature, nothing to limit.
         let awake_gpu = gpu.as_ref().filter(|g| !g.asleep);
         let gpu_temp = awake_gpu.map(|g| g.temp_c);
+        while overrides.front().is_some_and(|t| t.elapsed().as_secs() >= OVERRIDE_WINDOW_S) {
+            overrides.pop_front();
+        }
+        if awake_gpu.is_none() {
+            gpu_clock_offsets = None;
+        } else if last_offsets_read.is_none_or(|t| t.elapsed().as_secs() >= GPU_OFFSETS_EVERY_S) {
+            gpu_clock_offsets = sensors.gpu_clock_offsets();
+            last_offsets_read = Some(Instant::now());
+        }
 
         // GPU temperature target and fixed clock limit.
         let mut gpu_clock_limit = None;
@@ -388,6 +411,8 @@ fn work_loop(
                 gpu_clock_limit,
                 gpu_thermal_limited: was_thermal_limited,
                 fan_boost: boost.active(),
+                cpu_limit_overrides: overrides.len() as u32,
+                gpu_clock_offsets,
             };
         }
     }

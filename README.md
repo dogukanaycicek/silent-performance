@@ -29,7 +29,7 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 - Quick menu (Ctrl+Shift+M) over the game: modes, profiles, live values and graphs
 - Mode shortcuts: Ctrl+Shift+1/2/3/4 for Quiet, Balanced, Game and Max
 - Efficiency mode for background apps while a game runs: they get less CPU time and give up memory before the game does; apps playing sound are left alone
-- Warning when other tuning software (OMEN Gaming Hub, UXTU, MSI Afterburner, OmenMon) is running, and a helper that removes it after showing every step
+- Warning when another program keeps changing the CPU limits or has changed the GPU clocks, whichever program it is; known tuning software that is running (OMEN Gaming Hub, UXTU, MSI Afterburner, OmenMon) is named
 - English and Turkish interface, following the Windows language by default
 - Starts with Windows in the tray without a UAC prompt
 

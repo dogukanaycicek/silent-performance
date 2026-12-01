@@ -23,9 +23,6 @@ msgstr "Fan ve güç kontrolü için yönetici izni gerekir."
 msgid "Restart as administrator"
 msgstr "Yönetici olarak yeniden başlat"
 
-msgid "Other tuning software is running: {}. It can change the same settings; this app sets its own back, but the two may take turns. It can be removed in Settings."
-msgstr "Başka bir ayar programı çalışıyor: {}. Aynı ayarları değiştirdiği için çakışma olabilir; bu uygulama kendi ayarlarını her seferinde geri yükler. Program, Ayarlar sekmesinden kaldırılabilir."
-
 msgid "Hide"
 msgstr "Gizle"
 
@@ -266,24 +263,6 @@ msgstr "Kısayollar (oyun sırasında da çalışır)"
 msgid "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."
 msgstr "Ctrl+Shift+O: ekran göstergesini açar ya da kapatır · Ctrl+Shift+M: modların, profillerin ve grafiklerin olduğu hızlı menü (Esc ya da aynı tuşlarla kapanır) · Ctrl+Shift+1/2/3/4: Sessiz/Dengeli/Oyun/Maksimum."
 
-msgid "Other tuning software"
-msgstr "Diğer ayar programları"
-
-msgid "None of the known tools (OMEN Gaming Hub, Universal x86 Tuning Utility, MSI Afterburner, RivaTuner) is installed."
-msgstr "Bilinen programlardan (OMEN Gaming Hub, Universal x86 Tuning Utility, MSI Afterburner, RivaTuner) hiçbiri kurulu değil."
-
-msgid "Remove…"
-msgstr "Kaldır…"
-
-msgid "Removing {}: these steps run in this order. Untick anything to keep. Services are only disabled, so they can be turned back on."
-msgstr "{} kaldırılacak. Adımlar bu sırayla çalışır; işareti kaldırılan adımlar atlanır. Servisler silinmez, yalnızca devre dışı bırakılır; gerekirse yeniden açılabilir."
-
-msgid "Removing…"
-msgstr "Kaldırılıyor…"
-
-msgid "Remove selected"
-msgstr "Seçilenleri kaldır"
-
 msgid "Close"
 msgstr "Kapat"
 
@@ -404,21 +383,6 @@ msgstr "Esc ya da {}: oyuna dönüş"
 msgid "Already used by another program, so they do nothing: {}"
 msgstr "Başka bir program kullandığı için çalışmayan kısayollar: {}"
 
-msgid "Running now · changes {}"
-msgstr "Şu an çalışıyor · değiştirdiği ayarlar: {}"
-
-msgid "Installed · changes {}"
-msgstr "Kurulu · değiştirdiği ayarlar: {}"
-
-msgid "Comes with MSI Afterburner"
-msgstr "MSI Afterburner ile birlikte kurulur"
-
-msgid "Kept"
-msgstr "Atlandı"
-
-msgid "Done"
-msgstr "Tamamlandı"
-
 msgid "On battery · {}%"
 msgstr "Pilde · %{}"
 
@@ -436,27 +400,6 @@ msgstr "FAN"
 
 msgid "GPU asleep"
 msgstr "Ekran kartı uykuda"
-
-msgid "Remove the {} app"
-msgstr "{} uygulaması kaldırılacak"
-
-msgid "Run the {} uninstaller"
-msgstr "{} kaldırma programı çalıştırılacak"
-
-msgid "Stop and disable the {} service"
-msgstr "{} servisi durdurulup devre dışı bırakılacak"
-
-msgid "Delete the scheduled task {}"
-msgstr "{} zamanlanmış görevi silinecek"
-
-msgid "Delete the folder {}"
-msgstr "{} klasörü silinecek"
-
-msgid "the uninstaller ended with code {}"
-msgstr "kaldırma programı {} koduyla sonlandı"
-
-msgid "failed"
-msgstr "başarısız"
 
 msgid "CPU-heavy"
 msgstr "İşlemci ağırlıklı"
@@ -481,18 +424,6 @@ msgstr "Yalnızca izleme"
 
 msgid "HP BIOS interface not found"
 msgstr "HP BIOS arayüzü bulunamadı"
-
-msgid "fans and CPU limits"
-msgstr "fanlar ve işlemci sınırları"
-
-msgid "CPU limits"
-msgstr "işlemci sınırları"
-
-msgid "GPU clocks"
-msgstr "ekran kartı saat hızları"
-
-msgid "fans"
-msgstr "fanlar"
 
 msgid "Mode and profile"
 msgstr "Mod ve profil"
@@ -520,3 +451,12 @@ msgstr "Ekran kartı gücü"
 
 msgid "Fan speed"
 msgstr "Fan hızı"
+
+msgid "Another program keeps changing the CPU limits ({} times in the last 5 minutes); this app sets them back each time."
+msgstr "Başka bir program işlemci sınırlarını değiştiriyor (son 5 dakikada {} kez). Bu uygulama sınırları her seferinde geri yükler."
+
+msgid "Another program has changed the GPU clocks (core {} MHz, memory {} MHz), so the temperature target and the clock limit may not work as set."
+msgstr "Başka bir program ekran kartı saat hızlarını değiştirmiş (çekirdek {} MHz, bellek {} MHz). Bu yüzden sıcaklık hedefi ve saat hızı sınırı ayarlandığı gibi çalışmayabilir."
+
+msgid "Tuning software running now: {}."
+msgstr "Şu an çalışan ayar programı: {}."

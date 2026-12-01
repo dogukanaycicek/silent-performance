@@ -4,29 +4,24 @@
 use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::w;
 
-/// Other software that changes fans, power limits or clocks.
+/// Known software that changes fans, power limits or clocks, named in the warning when it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tool {
     pub name: &'static str,
     /// Program file names (lower case) that show it is running.
     pub programs: &'static [&'static str],
-    /// What it changes, in the user's words.
-    pub changes: &'static str,
 }
 
 pub const OMEN_GAMING_HUB: Tool = Tool {
     name: "OMEN Gaming Hub",
     programs: &["omencommandcenterbackground.exe", "omencap.exe"],
-    changes: "fans and CPU limits",
 };
 pub const UXTU: Tool = Tool {
     name: "Universal x86 Tuning Utility",
     programs: &["universal x86 tuning utility.exe"],
-    changes: "CPU limits",
 };
-pub const AFTERBURNER: Tool =
-    Tool { name: "MSI Afterburner", programs: &["msiafterburner.exe"], changes: "GPU clocks" };
-pub const OMENMON: Tool = Tool { name: "OmenMon", programs: &["omenmon.exe"], changes: "fans" };
+pub const AFTERBURNER: Tool = Tool { name: "MSI Afterburner", programs: &["msiafterburner.exe"] };
+pub const OMENMON: Tool = Tool { name: "OmenMon", programs: &["omenmon.exe"] };
 
 pub const TOOLS: [Tool; 4] = [OMEN_GAMING_HUB, UXTU, AFTERBURNER, OMENMON];
 

@@ -24,5 +24,4 @@ pub mod ryzen;
 pub mod sensors;
 pub mod system_check;
 pub mod tray;
-pub mod uninstall;
 pub mod watchdog;
