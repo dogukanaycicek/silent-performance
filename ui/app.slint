@@ -340,8 +340,8 @@ export component AppWindow inherits Window {
                     // Equal stretch and preferred width; card texts elide, so text length cannot force a wider card.
                     HorizontalLayout {
                         spacing: 8px;
-                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-temp; detail: root.cpu-detail; detail2: root.cpu-detail2; }
-                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "GPU"; value: root.gpu-temp; detail: root.gpu-detail; detail2: root.gpu-detail2; }
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("CPU"); value: root.cpu-temp; detail: root.cpu-detail; detail2: root.cpu-detail2; }
+                        Card { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("GPU"); value: root.gpu-temp; detail: root.gpu-detail; detail2: root.gpu-detail2; }
                     }
                     HorizontalLayout {
                         spacing: 8px;
@@ -399,12 +399,12 @@ export component AppWindow inherits Window {
                             }
                             SettingRow {
                                 label: @tr("Lowest speed"); minimum: 1500; maximum: 5900; value <=> root.min-rpm;
-                                value-text: round(root.min-rpm / 100) * 100 + " rpm";
+                                value-text: @tr("{} rpm", round(root.min-rpm / 100) * 100);
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
                                 label: @tr("Highest speed"); minimum: 1500; maximum: 5900; value <=> root.max-rpm;
-                                value-text: round(root.max-rpm / 100) * 100 + " rpm";
+                                value-text: @tr("{} rpm", round(root.max-rpm / 100) * 100);
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             SettingRow {
@@ -423,7 +423,7 @@ export component AppWindow inherits Window {
                             }
                             SettingRow {
                                 label: @tr("Overheat boost"); minimum: 1500; maximum: 5900; value <=> root.boost-rpm;
-                                value-text: root.boost-on ? round(root.boost-rpm / 100) * 100 + " rpm" : @tr("Off");
+                                value-text: root.boost-on ? @tr("{} rpm", round(root.boost-rpm / 100) * 100) : @tr("Off");
                                 edited => { root.profile-edited(root.min-rpm, root.max-rpm, root.start-c, root.full-c, root.boost-rpm); }
                             }
                             Hint {
@@ -460,7 +460,7 @@ export component AppWindow inherits Window {
                                 Button { text: @tr("Performance"); primary: root.perf-bios-mode == 1; clicked => { root.perf-bios-mode = 1; root.send-performance(); } }
                                 Button { text: @tr("Cool"); primary: root.perf-bios-mode == 2; clicked => { root.perf-bios-mode = 2; root.send-performance(); } }
                             }
-                            Text { text: "CPU"; font-size: 12px; color: Palette.foreground; opacity: 0.7; }
+                            Text { text: @tr("CPU"); font-size: 12px; color: Palette.foreground; opacity: 0.7; }
                             SettingRow {
                                 label: @tr("Power limit"); minimum: 10; maximum: 65; value <=> root.perf-cpu-w;
                                 value-text: round(root.perf-cpu-w) + " W";
@@ -472,7 +472,7 @@ export component AppWindow inherits Window {
                                 edited => { root.send-performance(); }
                             }
                             Hint { text: @tr("Above the power limit the CPU slows down; at the temperature limit it slows down to stay there. HP's own setting is 65 W and 95 °C."); }
-                            Text { text: "GPU"; font-size: 12px; color: Palette.foreground; opacity: 0.7; }
+                            Text { text: @tr("GPU"); font-size: 12px; color: Palette.foreground; opacity: 0.7; }
                             Switch {
                                 text: @tr("Dynamic Boost (up to 100 W instead of 80 W)");
                                 checked <=> root.perf-gpu-boost;
@@ -958,8 +958,8 @@ export component QuickMenu inherits Window {
             }
             HorizontalLayout {
                 spacing: 8px;
-                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "CPU"; value: root.cpu-value; value-color: root.cpu-color; detail: root.cpu-detail; bar: root.cpu-load; }
-                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: "GPU"; value: root.gpu-value; value-color: root.gpu-color; detail: root.gpu-detail; bar: root.gpu-load; }
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("CPU"); value: root.cpu-value; value-color: root.cpu-color; detail: root.cpu-detail; bar: root.cpu-load; }
+                Tile { horizontal-stretch: 1; min-width: 0px; preferred-width: 100px; title: @tr("GPU"); value: root.gpu-value; value-color: root.gpu-color; detail: root.gpu-detail; bar: root.gpu-load; }
             }
             HorizontalLayout {
                 spacing: 8px;

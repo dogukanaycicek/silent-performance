@@ -202,7 +202,7 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
             &[
                 &snapshot.cpu_power.map(|p| format!("{:.0} W · ", p.socket_w)).unwrap_or_default(),
                 &cpu.clock_mhz.map(|c| format!("{:.2} GHz", c / 1000.0)).unwrap_or_else(|| "-- GHz".into()),
-                &cpu.usage_pct.map(|u| format!("{u:.0}%")).unwrap_or_else(|| "--".into()),
+                &cpu.usage_pct.map(|u| trf("{}%", &[&format!("{u:.0}")])).unwrap_or_else(|| "--".into()),
             ],
         )
         .into(),
@@ -248,7 +248,7 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
             (ControlState::Paused, _) => tr("rpm (CPU / GPU) · BIOS automatic"),
             (_, Some(target)) if snapshot.fan_boost => trf("rpm (CPU / GPU) · short boost to {}", &[&target]),
             (_, Some(target)) => trf("rpm (CPU / GPU) · target {}", &[&target]),
-            _ => "rpm (CPU / GPU)".to_string(),
+            _ => tr("rpm (CPU / GPU)"),
         }
         .into(),
     );
@@ -285,15 +285,18 @@ fn record_history(history: &mut History, snapshot: &Snapshot) {
 fn update_tray(tray: &AppTray, profile: &str, snapshot: &Snapshot) {
     let rpm = |v: Option<u32>| v.map(|r| r.to_string()).unwrap_or_else(|| "--".into());
     tray.set_tray_tooltip(
-        format!(
-            "Silent Performance · {profile}\nCPU {} · GPU {} · {} rpm",
-            snapshot.cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
-            match &snapshot.gpu {
-                Some(g) if g.asleep => tr("asleep"),
-                Some(g) => format!("{:.0} °C", g.temp_c),
-                None => "--".to_string(),
-            },
-            rpm(snapshot.fan_rpm.iter().flatten().copied().max()),
+        trf(
+            "Silent Performance · {}\nCPU {} · GPU {} · {} rpm",
+            &[
+                &profile,
+                &snapshot.cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
+                &match &snapshot.gpu {
+                    Some(g) if g.asleep => tr("asleep"),
+                    Some(g) => format!("{:.0} °C", g.temp_c),
+                    None => "--".to_string(),
+                },
+                &rpm(snapshot.fan_rpm.iter().flatten().copied().max()),
+            ],
         )
         .into(),
     );
@@ -510,7 +513,7 @@ fn update_menu(menu: &QuickMenu, snapshot: &Snapshot, history: &History, frames:
     menu.set_cpu_value(cpu.temp_c.map_or_else(|| "--".to_string(), |t| format!("{t:.0}°")).into());
     menu.set_cpu_color(cpu.temp_c.map_or(slint_color(0xBBBBBB), |t| temp_color(t, 80.0, 92.0)));
     menu.set_cpu_detail(
-        trf("{} load{}", &[&cpu.usage_pct.map_or_else(|| "--".to_string(), |u| format!("{u:.0}%")), &watts(snapshot.cpu_power.map(|p| p.socket_w))])
+        trf("{} load{}", &[&cpu.usage_pct.map_or_else(|| "--".to_string(), |u| trf("{}%", &[&format!("{u:.0}")])), &watts(snapshot.cpu_power.map(|p| p.socket_w))])
             .into(),
     );
     menu.set_cpu_load(cpu.usage_pct.map_or(-1.0, |u| u / 100.0));
@@ -545,7 +548,7 @@ fn update_menu(menu: &QuickMenu, snapshot: &Snapshot, history: &History, frames:
     );
     let rpm = |v: Option<u32>| v.map_or_else(|| "--".to_string(), |r| r.to_string());
     menu.set_fan_value(rpm(snapshot.fan_rpm.iter().flatten().copied().max()).into());
-    menu.set_fan_detail(format!("rpm · CPU {} · GPU {}", rpm(snapshot.fan_rpm[0]), rpm(snapshot.fan_rpm[1])).into());
+    menu.set_fan_detail(trf("rpm · CPU {} · GPU {}", &[&rpm(snapshot.fan_rpm[0]), &rpm(snapshot.fan_rpm[1])]).into());
     menu.set_subtitle(
         match game {
             Some(name) => trf("Playing {} · choices are remembered for it", &[&name]),
