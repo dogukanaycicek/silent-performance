@@ -14,7 +14,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IsUserAnAdmin, SIGDN_FILESYSPATH, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -26,14 +26,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, w};
 
 use silent_performance::config::{
-    BiosMode, Config, FanProfile, Mode, OverlayCorner, OverlayItem, OverlaySettings, PerformanceProfile, Profile,
+    BiosMode, Config, FanProfile, Language, Mode, OverlayCorner, OverlayItem, OverlaySettings, PerformanceProfile, Profile,
 };
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
-use silent_performance::fps::FpsCounter;
+use silent_performance::fps::{FpsCounter, FrameStats};
 use silent_performance::games::{self, Game, GameEvent, GameIndex, GameTracker, ProcessWatcher};
 use silent_performance::hotkeys::{self, Hotkey};
 use silent_performance::overlay::{self, Overlay, OverlayReading};
-use silent_performance::{autostart, icon, log, power, tray as tray_icon, watchdog};
+use silent_performance::background::Relief;
+use silent_performance::i18n::{self, tr, trf};
+use silent_performance::{autostart, icon, log, power, system_check, tray as tray_icon, watchdog};
 
 thread_local! {
     /// Runs shortcut presses on the UI thread (the shortcut thread only sends the key over).
@@ -144,9 +146,9 @@ fn mode_name(mode: Mode) -> &'static str {
 
 fn display_name(profile: &Profile) -> String {
     if profile.mode == Mode::Max && profile.builtin {
-        "Max".into()
+        tr("Max")
     } else {
-        format!("{} · {}", mode_name(profile.mode), profile.name)
+        format!("{} · {}", tr(mode_name(profile.mode)), tr(&profile.name))
     }
 }
 
@@ -175,7 +177,7 @@ fn show_profile(window: &AppWindow, tray: &AppTray, menu: &QuickMenu, config: &C
     menu.set_active_mode(active.mode.index());
     let items: Vec<ProfileItem> = config
         .profiles_in(active.mode)
-        .map(|p| ProfileItem { id: p.id.clone().into(), name: p.name.clone().into() })
+        .map(|p| ProfileItem { id: p.id.clone().into(), name: tr(&p.name).into() })
         .collect();
     let items = ModelRc::new(VecModel::from(items));
     window.set_mode_profiles(items.clone());
@@ -194,34 +196,36 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
     let cpu = snapshot.cpu;
     window.set_cpu_temp(cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()).into());
     window.set_cpu_detail(
-        format!(
+        trf(
             "{}{} · {} load",
-            snapshot.cpu_power.map(|p| format!("{:.0} W · ", p.socket_w)).unwrap_or_default(),
-            cpu.clock_mhz.map(|c| format!("{:.2} GHz", c / 1000.0)).unwrap_or_else(|| "-- GHz".into()),
-            cpu.usage_pct.map(|u| format!("{u:.0}%")).unwrap_or_else(|| "--".into()),
+            &[
+                &snapshot.cpu_power.map(|p| format!("{:.0} W · ", p.socket_w)).unwrap_or_default(),
+                &cpu.clock_mhz.map(|c| format!("{:.2} GHz", c / 1000.0)).unwrap_or_else(|| "-- GHz".into()),
+                &cpu.usage_pct.map(|u| trf("{}%", &[&format!("{u:.0}")])).unwrap_or_else(|| "--".into()),
+            ],
         )
         .into(),
     );
     window.set_cpu_detail2(
         snapshot
             .cpu_power
-            .map(|p| format!("Limits {:.0} W · {:.0} °C", p.stapm_limit_w, p.tctl_limit_c))
+            .map(|p| trf("Limits {} W · {} °C", &[&format!("{:.0}", p.stapm_limit_w), &format!("{:.0}", p.tctl_limit_c)]))
             .unwrap_or_default()
             .into(),
     );
 
     match &snapshot.gpu {
         Some(gpu) if gpu.asleep => {
-            window.set_gpu_temp("Asleep".into());
-            window.set_gpu_detail("Powered down to save energy".into());
-            window.set_gpu_detail2("Not read while asleep, so it can stay asleep".into());
+            window.set_gpu_temp(tr("Asleep").into());
+            window.set_gpu_detail(tr("Powered down to save energy").into());
+            window.set_gpu_detail2(tr("Not read while asleep, so it can stay asleep").into());
         }
         Some(gpu) => {
             window.set_gpu_temp(format!("{:.0} °C", gpu.temp_c).into());
-            window.set_gpu_detail(format!("{:.0} W · {} MHz · {}% load", gpu.power_w, gpu.clock_mhz, gpu.usage_pct).into());
+            window.set_gpu_detail(trf("{} W · {} MHz · {}% load", &[&format!("{:.0}", gpu.power_w), &gpu.clock_mhz, &gpu.usage_pct]).into());
             let limit = match (snapshot.gpu_clock_limit, snapshot.gpu_thermal_limited) {
-                (Some(mhz), true) => format!(" · held at {mhz} MHz (temp)"),
-                (Some(mhz), false) => format!(" · limit {mhz} MHz"),
+                (Some(mhz), true) => trf(" · held at {} MHz (temp)", &[&mhz]),
+                (Some(mhz), false) => trf(" · limit {} MHz", &[&mhz]),
                 (None, _) => String::new(),
             };
             window.set_gpu_detail2(
@@ -230,7 +234,7 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
         }
         None => {
             window.set_gpu_temp("--".into());
-            window.set_gpu_detail("NVIDIA GPU not available".into());
+            window.set_gpu_detail(tr("NVIDIA GPU not available").into());
             window.set_gpu_detail2("".into());
         }
     }
@@ -239,11 +243,11 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
     window.set_fan_main(format!("{} / {}", rpm(snapshot.fan_rpm[0]), rpm(snapshot.fan_rpm[1])).into());
     window.set_fan_detail(
         match (snapshot.state, snapshot.fan_target_rpm) {
-            (ControlState::NoAccess, _) => "rpm · needs administrator".to_string(),
-            (ControlState::Paused, _) => "rpm (CPU / GPU) · BIOS automatic".to_string(),
-            (_, Some(target)) if snapshot.fan_boost => format!("rpm (CPU / GPU) · short boost to {target}"),
-            (_, Some(target)) => format!("rpm (CPU / GPU) · target {target}"),
-            _ => "rpm (CPU / GPU)".to_string(),
+            (ControlState::NoAccess, _) => tr("rpm · needs administrator"),
+            (ControlState::Paused, _) => tr("rpm (CPU / GPU) · BIOS automatic"),
+            (_, Some(target)) if snapshot.fan_boost => trf("rpm (CPU / GPU) · short boost to {}", &[&target]),
+            (_, Some(target)) => trf("rpm (CPU / GPU) · target {}", &[&target]),
+            _ => tr("rpm (CPU / GPU)"),
         }
         .into(),
     );
@@ -251,11 +255,11 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
     let memory = snapshot.memory;
     if memory.total_mb > 0 {
         window.set_memory_main(format!("{:.1} / {:.1} GB", memory.used_mb as f32 / 1024.0, memory.total_mb as f32 / 1024.0).into());
-        window.set_memory_detail(format!("{}% RAM used", memory.used_mb * 100 / memory.total_mb).into());
+        window.set_memory_detail(trf("{}% RAM used", &[&(memory.used_mb * 100 / memory.total_mb)]).into());
     }
 
     let (status, warning) = status_text(snapshot.state);
-    window.set_status_text(status.into());
+    window.set_status_text(tr(status).into());
     window.set_status_warning(warning);
 
     let (width, height) = (window.get_chart_width(), window.get_chart_height());
@@ -280,15 +284,18 @@ fn record_history(history: &mut History, snapshot: &Snapshot) {
 fn update_tray(tray: &AppTray, profile: &str, snapshot: &Snapshot) {
     let rpm = |v: Option<u32>| v.map(|r| r.to_string()).unwrap_or_else(|| "--".into());
     tray.set_tray_tooltip(
-        format!(
-            "Silent Performance · {profile}\nCPU {} · GPU {} · {} rpm",
-            snapshot.cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
-            match &snapshot.gpu {
-                Some(g) if g.asleep => "asleep".to_string(),
-                Some(g) => format!("{:.0} °C", g.temp_c),
-                None => "--".to_string(),
-            },
-            rpm(snapshot.fan_rpm.iter().flatten().copied().max()),
+        trf(
+            "Silent Performance · {}\nCPU {} · GPU {} · {} rpm",
+            &[
+                &profile,
+                &snapshot.cpu.temp_c.map(|t| format!("{t:.0} °C")).unwrap_or_else(|| "--".into()),
+                &match &snapshot.gpu {
+                    Some(g) if g.asleep => tr("asleep"),
+                    Some(g) => format!("{:.0} °C", g.temp_c),
+                    None => "--".to_string(),
+                },
+                &rpm(snapshot.fan_rpm.iter().flatten().copied().max()),
+            ],
         )
         .into(),
     );
@@ -415,13 +422,44 @@ fn foreground_pid() -> u32 {
     pid
 }
 
+/// The warning about other programs changing the same settings; empty when there is none.
+/// Windows does not record which program changed them, so the known ones running now are named.
+fn conflict_text(snapshot: &Snapshot, running: &[system_check::Tool]) -> String {
+    let mut parts = Vec::new();
+    if snapshot.cpu_limit_overrides > 0 {
+        parts.push(trf(
+            "Another program keeps changing the CPU limits ({} times in the last 5 minutes); this app sets them back each time.",
+            &[&snapshot.cpu_limit_overrides],
+        ));
+    }
+    if let Some((core, memory)) = snapshot.gpu_clock_offsets.filter(|&(core, memory)| core != 0 || memory != 0) {
+        parts.push(trf(
+            "Another program has changed the GPU clocks (core {} MHz, memory {} MHz), so the temperature target and the clock limit may not work as set.",
+            &[&format!("{core:+}"), &format!("{memory:+}")],
+        ));
+    }
+    if !parts.is_empty() && !running.is_empty() {
+        let names: Vec<&str> = running.iter().map(|t| t.name).collect();
+        parts.push(trf("Tuning software running now: {}.", &[&names.join(", ")]));
+    }
+    parts.join(" ")
+}
+
+/// Lets Windows take back the memory pages the app is not using right now; they return when used.
+fn trim_memory() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 /// The values the overlay can show, from the latest reading.
-fn overlay_reading(snapshot: &Snapshot, config: &Config, fps: Option<f32>) -> OverlayReading {
+fn overlay_reading(snapshot: &Snapshot, config: &Config, frames: FrameStats) -> OverlayReading {
     let gpu = snapshot.gpu.as_ref();
     let awake = gpu.filter(|g| !g.asleep);
     OverlayReading {
         profile: display_name(config.active_profile()),
-        fps,
+        fps: frames.fps,
+        latency_ms: frames.latency_ms,
         cpu_temp: snapshot.cpu.temp_c,
         cpu_load: snapshot.cpu.usage_pct,
         cpu_power: snapshot.cpu_power.map(|p| p.socket_w),
@@ -438,8 +476,8 @@ fn overlay_reading(snapshot: &Snapshot, config: &Config, fps: Option<f32>) -> Ov
 const OVERLAY_TEXT_COLORS: [u32; 6] = [0xF2F2F2, 0xB4B4B4, 0x9BE37A, 0xF5D76E, 0x7CD3F7, 0xD6C4B4];
 const OVERLAY_BACKGROUND_COLORS: [u32; 5] = [0x000000, 0x262626, 0x14213D, 0x1E3A2B, 0x3B2A20];
 /// The overlay's checkboxes in two columns (positions in `OverlayItem::ALL`).
-const OVERLAY_ITEMS_LEFT: [OverlayItem; 5] =
-    [OverlayItem::Fps, OverlayItem::CpuTemp, OverlayItem::CpuLoad, OverlayItem::CpuPower, OverlayItem::Profile];
+const OVERLAY_ITEMS_LEFT: [OverlayItem; 6] =
+    [OverlayItem::Fps, OverlayItem::Latency, OverlayItem::CpuTemp, OverlayItem::CpuLoad, OverlayItem::CpuPower, OverlayItem::Profile];
 const OVERLAY_ITEMS_RIGHT: [OverlayItem; 4] = [OverlayItem::Fans, OverlayItem::GpuTemp, OverlayItem::GpuLoad, OverlayItem::GpuPower];
 
 fn slint_color(rgb: u32) -> slint::Color {
@@ -468,7 +506,7 @@ fn show_overlay_settings(window: &AppWindow, config: &Config) {
             .iter()
             .map(|item| OverlayToggle {
                 index: OverlayItem::ALL.iter().position(|i| i == item).unwrap_or(0) as i32,
-                label: item.label().into(),
+                label: tr(item.label()).into(),
                 shown: s.shows(*item),
             })
             .collect();
@@ -490,45 +528,53 @@ fn temp_color(temp: f32, warm: f32, hot: f32) -> slint::Color {
 }
 
 /// Fills the quick menu with the latest readings and graphs.
-fn update_menu(menu: &QuickMenu, snapshot: &Snapshot, history: &History, fps: Option<f32>, game: Option<&str>) {
+fn update_menu(menu: &QuickMenu, snapshot: &Snapshot, history: &History, frames: FrameStats, game: Option<&str>) {
+    let fps = frames.fps;
     let cpu = snapshot.cpu;
     let watts = |w: Option<f32>| w.map(|w| format!(" · {w:.0} W")).unwrap_or_default();
     menu.set_cpu_value(cpu.temp_c.map_or_else(|| "--".to_string(), |t| format!("{t:.0}°")).into());
     menu.set_cpu_color(cpu.temp_c.map_or(slint_color(0xBBBBBB), |t| temp_color(t, 80.0, 92.0)));
     menu.set_cpu_detail(
-        format!("{} load{}", cpu.usage_pct.map_or_else(|| "--".to_string(), |u| format!("{u:.0}%")), watts(snapshot.cpu_power.map(|p| p.socket_w)))
+        trf("{} load{}", &[&cpu.usage_pct.map_or_else(|| "--".to_string(), |u| trf("{}%", &[&format!("{u:.0}")])), &watts(snapshot.cpu_power.map(|p| p.socket_w))])
             .into(),
     );
     menu.set_cpu_load(cpu.usage_pct.map_or(-1.0, |u| u / 100.0));
     match &snapshot.gpu {
         Some(gpu) if gpu.asleep => {
-            menu.set_gpu_value("Asleep".into());
+            menu.set_gpu_value(tr("Asleep").into());
             menu.set_gpu_color(slint_color(0xBBBBBB));
-            menu.set_gpu_detail("Powered down".into());
+            menu.set_gpu_detail(tr("Powered down").into());
             menu.set_gpu_load(-1.0);
         }
         Some(gpu) => {
             menu.set_gpu_value(format!("{:.0}°", gpu.temp_c).into());
             menu.set_gpu_color(temp_color(gpu.temp_c, 75.0, 84.0));
-            menu.set_gpu_detail(format!("{}% load · {:.0} W", gpu.usage_pct, gpu.power_w).into());
+            menu.set_gpu_detail(trf("{}% load · {} W", &[&gpu.usage_pct, &format!("{:.0}", gpu.power_w)]).into());
             menu.set_gpu_load(gpu.usage_pct as f32 / 100.0);
         }
         None => {
             menu.set_gpu_value("--".into());
             menu.set_gpu_color(slint_color(0xBBBBBB));
-            menu.set_gpu_detail("Not available".into());
+            menu.set_gpu_detail(tr("Not available").into());
             menu.set_gpu_load(-1.0);
         }
     }
     menu.set_fps_value(fps.map_or_else(|| "--".to_string(), |f| format!("{f:.0}")).into());
-    menu.set_fps_detail(if fps.is_some() { "frames per second" } else { "no frames counted" }.into());
+    menu.set_fps_detail(
+        match (fps, frames.latency_ms) {
+            (Some(_), Some(ms)) => trf("frames per second · {} ms latency", &[&format!("{ms:.0}")]),
+            (Some(_), None) => tr("frames per second"),
+            (None, _) => tr("no frames counted"),
+        }
+        .into(),
+    );
     let rpm = |v: Option<u32>| v.map_or_else(|| "--".to_string(), |r| r.to_string());
     menu.set_fan_value(rpm(snapshot.fan_rpm.iter().flatten().copied().max()).into());
-    menu.set_fan_detail(format!("rpm · CPU {} · GPU {}", rpm(snapshot.fan_rpm[0]), rpm(snapshot.fan_rpm[1])).into());
+    menu.set_fan_detail(trf("rpm · CPU {} · GPU {}", &[&rpm(snapshot.fan_rpm[0]), &rpm(snapshot.fan_rpm[1])]).into());
     menu.set_subtitle(
         match game {
-            Some(name) => format!("Playing {name} · choices are remembered for it"),
-            None => "No game running".to_string(),
+            Some(name) => trf("Playing {} · choices are remembered for it", &[&name]),
+            None => tr("No game running"),
         }
         .into(),
     );
@@ -548,7 +594,7 @@ fn update_menu(menu: &QuickMenu, snapshot: &Snapshot, history: &History, fps: Op
 
     let power_top = History::scale_top(&[&history.cpu_w, &history.gpu_w], 60.0, 20.0);
     let watts_legend = |name: &str, q: &VecDeque<Option<f32>>| last(q).map_or_else(String::new, |v| format!("{name} {v:.0}"));
-    menu.set_power_title(format!("Watts (0–{power_top:.0})").into());
+    menu.set_power_title(trf("Watts (0–{})", &[&format!("{power_top:.0}")]).into());
     menu.set_power_legend_cpu(watts_legend("CPU", &history.cpu_w).into());
     menu.set_power_legend_gpu(watts_legend("GPU", &history.gpu_w).into());
     menu.set_power_path_cpu(History::gap_path(&history.cpu_w, w, h, 0.0, power_top).into());
@@ -580,7 +626,7 @@ fn build_index(library: &[Game], config: &Config) -> GameIndex {
 
 /// Profile choices for a game: Game mode's last profile first, then every profile.
 fn game_profile_choices(config: &Config) -> Vec<SharedString> {
-    std::iter::once(SharedString::from("Game mode (last used)"))
+    std::iter::once(SharedString::from(tr("Game mode (last used)")))
         .chain(config.profiles.iter().map(|p| display_name(p).into()))
         .collect()
 }
@@ -687,6 +733,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // does that) and never tries again, so the tray needs its image before anything else happens.
     let tray = AppTray::new()?;
     tray.set_tray_icon(icon::app_icon(32));
+    // Interface language: Slint's bundled translations for app.slint, i18n for texts built here.
+    let _ = slint::select_bundled_translation(i18n::set(config.borrow().language));
+    window.set_language_index(config.borrow().language.index());
+    window.set_mpo_off(system_check::mpo_disabled());
+    window.set_background_relief(config.borrow().background_relief);
     window.set_app_icon(icon::app_icon(64));
     window.set_needs_admin(!is_admin);
     window.set_fan_control(config.borrow().fan_control);
@@ -739,8 +790,8 @@ fn main() -> Result<(), slint::PlatformError> {
             window.set_games(ModelRc::new(VecModel::from(games_model(&config, &game_index.borrow(), playing.as_deref()))));
             window.set_game_status(
                 match session.as_ref() {
-                    Some(s) => format!("Playing {} · {}", s.name, display_name(config.active_profile())),
-                    None => "No game running".to_string(),
+                    Some(s) => trf("Playing {} · {}", &[&s.name, &display_name(config.active_profile())]),
+                    None => tr("No game running"),
                 }
                 .into(),
             );
@@ -1133,7 +1184,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let overlay: Option<Rc<Overlay>> =
         Overlay::create().map_err(|e| log::write(format!("Could not create the overlay: {e}"))).ok().map(Rc::new);
     // The latest frame rate, so the overlay can be redrawn right after a setting changes.
-    let last_fps: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
+    let last_fps: Rc<Cell<FrameStats>> = Rc::new(Cell::new(FrameStats::default()));
     let redraw_overlay: Rc<dyn Fn()> = {
         let overlay = overlay.clone();
         let config = config.clone();
@@ -1275,7 +1326,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let menu_hwnd: Rc<Cell<Option<HWND>>> = Rc::new(Cell::new(None));
     let menu_had_focus = Rc::new(Cell::new(false));
     let menu_previous_focus: Rc<Cell<Option<HWND>>> = Rc::new(Cell::new(None));
-    menu.set_close_hint(format!("Esc or {}: back to the game", hotkeys::describe(Hotkey::ToggleMenu)).into());
+    menu.set_close_hint(trf("Esc or {}: back to the game", &[&hotkeys::describe(Hotkey::ToggleMenu)]).into());
     let close_menu: Rc<dyn Fn(bool)> = {
         let menu_weak = menu.as_weak();
         let menu_open = menu_open.clone();
@@ -1392,12 +1443,62 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Ok(failed) = hotkey_failures.recv_timeout(Duration::from_secs(2)) {
         if !failed.is_empty() {
             log::write(format!("Shortcuts already used by another program: {}", failed.join(", ")));
-            window.set_shortcut_problem(format!("Already used by another program, so they do nothing: {}", failed.join(", ")).into());
+            window.set_shortcut_problem(trf("Already used by another program, so they do nothing: {}", &[&failed.join(", ")]).into());
         }
     }
 
+    // Known tuning software running now (seen every 5 seconds with the game check), named in
+    // the warning about other programs changing the same settings.
+    let running_tools: Rc<RefCell<Vec<system_check::Tool>>> = Rc::new(RefCell::new(Vec::new()));
+    // Whether that warning had something to say at the last check.
+    let conflict_seen = Cell::new(false);
+
+    // Efficiency mode for background apps while a game runs.
+    let relief = Rc::new(RefCell::new(Relief::default()));
+    window.on_background_relief_toggled({
+        let config = config.clone();
+        let dirty = dirty.clone();
+        let relief = relief.clone();
+        move |on| {
+            config.borrow_mut().background_relief = on;
+            dirty.set(true);
+            if !on && relief.borrow().active() {
+                relief.borrow_mut().restore();
+                log::write("Background apps back to normal");
+            }
+        }
+    });
+
+    // Interface language.
+    window.on_language_chosen({
+        let config = config.clone();
+        let dirty = dirty.clone();
+        let window_weak = window.as_weak();
+        let menu_weak = menu.as_weak();
+        let refresh = refresh.clone();
+        let refresh_games = refresh_games.clone();
+        move |index| {
+            let language = Language::from_index(index);
+            config.borrow_mut().language = language;
+            dirty.set(true);
+            let _ = slint::select_bundled_translation(i18n::set(language));
+            refresh();
+            refresh_games();
+            if let Some(window) = window_weak.upgrade() {
+                show_overlay_settings(&window, &config.borrow());
+            }
+            if let Some(menu) = menu_weak.upgrade() {
+                menu.set_close_hint(trf("Esc or {}: back to the game", &[&hotkeys::describe(Hotkey::ToggleMenu)]).into());
+            }
+        }
+    });
+
     let watcher = RefCell::new(ProcessWatcher::default());
     let ticks = Cell::new(0u32);
+    // When background apps were last put in efficiency mode during the current game.
+    let relief_checked = Cell::new(None::<u32>);
+    // Whether the window, the menu or the overlay was on screen at the last tick.
+    let was_shown = Cell::new(true);
     // Frame counter: runs only while the overlay shows FPS or the quick menu is open. `fps_pid`: the
     // last program in front other than this app (the quick menu takes the focus).
     let fps_counter: RefCell<Option<FpsCounter>> = RefCell::new(None);
@@ -1416,11 +1517,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let session = session.clone();
         let overlay = overlay.clone();
         let history = history.clone();
+        let relief = relief.clone();
+        let running_tools = running_tools.clone();
         move || {
             let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
             let overlay_on = overlay.as_ref().is_some_and(|o| o.is_visible());
             let window_open = window_weak.upgrade().is_some_and(|w| w.window().is_visible());
-            let counting = (overlay_on && config.borrow().overlay_settings.show_fps) || menu_open.get();
+            let (show_fps, show_latency) = {
+                let settings = &config.borrow().overlay_settings;
+                (settings.show_fps, settings.show_latency)
+            };
+            let counting = (overlay_on && (show_fps || show_latency)) || menu_open.get();
+            let latency_wanted = show_latency && (overlay_on || menu_open.get());
 
             // Fan speeds take two BIOS calls: read them every second only while they are on screen.
             let fans_shown = window_open || menu_open.get() || (overlay_on && config.borrow().overlay_settings.show_fans);
@@ -1429,10 +1537,14 @@ fn main() -> Result<(), slint::PlatformError> {
                 fans_shown_sent.set(Some(fans_shown));
             }
 
-            let mut fps = None;
+            let mut frames = FrameStats::default();
             if counting {
+                // Latency needs more events: start again when it is turned on or off.
+                if fps_counter.borrow().as_ref().is_some_and(|c| c.measures_latency() != latency_wanted) {
+                    *fps_counter.borrow_mut() = None;
+                }
                 if fps_counter.borrow().is_none() && !fps_unavailable.get() {
-                    match FpsCounter::start() {
+                    match FpsCounter::start(latency_wanted) {
                         Ok(counter) => *fps_counter.borrow_mut() = Some(counter),
                         Err(e) => {
                             log::write(format!("FPS not available: {e}"));
@@ -1444,13 +1556,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 if pid != 0 && pid != std::process::id() {
                     fps_pid.set(pid);
                 }
-                fps = fps_counter.borrow_mut().as_mut().and_then(|counter| counter.read(fps_pid.get()));
+                if let Some(counter) = fps_counter.borrow_mut().as_mut() {
+                    frames = counter.read(fps_pid.get());
+                }
             } else if fps_counter.borrow().is_some() {
                 // Nothing needs it: stop counting frames.
                 *fps_counter.borrow_mut() = None;
             }
-            last_fps.set(fps);
-            History::push_sample(&mut history.borrow_mut().fps, fps);
+            last_fps.set(frames);
+            History::push_sample(&mut history.borrow_mut().fps, frames.fps);
             redraw_overlay();
 
             if menu_open.get() {
@@ -1466,10 +1580,19 @@ fn main() -> Result<(), slint::PlatformError> {
                     close_menu(false);
                 }
             }
+            // With nothing on screen the app needs little memory: give back the pages it is not
+            // using (they come back when needed), right away and then every 10 minutes.
+            let shown = window_open || menu_open.get() || overlay_on;
+            if !shown && (was_shown.replace(false) || ticks.get().is_multiple_of(600)) {
+                trim_memory();
+            }
+            if shown {
+                was_shown.set(true);
+            }
             record_history(&mut history.borrow_mut(), &snapshot);
             if let (true, Some(menu)) = (menu_open.get(), menu_weak.upgrade()) {
                 let game = session.borrow().as_ref().map(|s| s.name.clone());
-                update_menu(&menu, &snapshot, &history.borrow(), fps, game.as_deref());
+                update_menu(&menu, &snapshot, &history.borrow(), frames, game.as_deref());
             }
             if let (Some(window), Some(tray)) = (window_weak.upgrade(), tray_weak.upgrade()) {
                 // The window is filled only while it is open; the tray text every 5 seconds.
@@ -1484,9 +1607,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 // (during a game: when the game closes).
                 if let Some(source) = power::power_source() {
                     let power_text = match (source.on_battery, source.battery_percent) {
-                        (true, Some(percent)) => format!("On battery · {percent}%"),
-                        (true, None) => "On battery".to_string(),
-                        (false, _) => "Plugged in".to_string(),
+                        (true, Some(percent)) => trf("On battery · {}%", &[&percent]),
+                        (true, None) => tr("On battery"),
+                        (false, _) => tr("Plugged in"),
                     };
                     window.set_power_text(match session.borrow().as_ref() {
                         Some(game) => format!("{power_text} · {}", game.name).into(),
@@ -1547,6 +1670,54 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(event) = event {
                     game_event(event);
                 }
+
+                // Known tuning software that started or stopped.
+                let tools = system_check::running_tools(watcher.borrow().processes().map(|(_, name, _)| name));
+                if *running_tools.borrow() != tools {
+                    let names: Vec<&str> = tools.iter().map(|t| t.name).collect();
+                    log::write(match names.is_empty() {
+                        true => "No known tuning software running".to_string(),
+                        false => format!("Tuning software running: {}", names.join(", ")),
+                    });
+                    *running_tools.borrow_mut() = tools;
+                }
+                // Another program changing the same settings, whichever it is.
+                if let Some(window) = window_weak.upgrade() {
+                    let text = conflict_text(&snapshot, &running_tools.borrow());
+                    // A warning that comes back after it was gone shows again even if it was hidden.
+                    if !text.is_empty() && !conflict_seen.replace(true) {
+                        window.set_conflicts_hidden(false);
+                    }
+                    if text.is_empty() {
+                        conflict_seen.set(false);
+                    }
+                    window.set_conflicts(text.into());
+                }
+
+                // Background apps in efficiency mode while a game runs: at its start, then every
+                // 30 seconds for apps opened since.
+                let playing = session.borrow().as_ref().map(|s| games::normalize(&s.path));
+                match playing {
+                    Some(game) if config.borrow().background_relief => {
+                        let due = relief_checked.get().is_none_or(|at| ticks.get().wrapping_sub(at) >= 30);
+                        if due {
+                            relief_checked.set(Some(ticks.get()));
+                            let watcher = watcher.borrow();
+                            let count =
+                                relief.borrow_mut().apply(watcher.processes(), |path| games::normalize(path).starts_with(&game));
+                            if count > 0 {
+                                log::write(format!("Efficiency mode for {count} background processes"));
+                            }
+                        }
+                    }
+                    _ => {
+                        relief_checked.set(None);
+                        if relief.borrow().active() {
+                            relief.borrow_mut().restore();
+                            log::write("Background apps back to normal");
+                        }
+                    }
+                }
             }
             if dirty.replace(false) {
                 if let Err(e) = config.borrow().save() {
@@ -1571,6 +1742,10 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     slint::run_event_loop_until_quit()?;
 
+    if relief.borrow().active() {
+        relief.borrow_mut().restore();
+        log::write("Background apps back to normal");
+    }
     let _ = commands.send(Command::Shutdown);
     let _ = worker.join();
     if let Err(e) = config.borrow().save() {

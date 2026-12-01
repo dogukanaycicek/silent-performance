@@ -164,6 +164,13 @@ impl Sensors {
         })
     }
 
+    /// GPU core and memory clock offsets in MHz (what overclocking tools such as MSI Afterburner
+    /// set); `None` when the driver does not report them. Call only while the GPU is awake.
+    pub fn gpu_clock_offsets(&self) -> Option<(i32, i32)> {
+        let device = self.nvml.as_ref()?.device_by_index(0).ok()?;
+        Some((device.gpc_clock_vf_offset().ok()?, device.mem_clock_vf_offset().ok()?))
+    }
+
     /// Limits the GPU core clock (`Some(MHz)`) or removes the limit (`None`). Needs administrator
     /// rights. The limit stays until removed or the driver restarts, so callers must clean up.
     pub fn set_gpu_clock_limit(&self, limit_mhz: Option<u32>) -> Result<(), String> {

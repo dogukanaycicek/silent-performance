@@ -29,6 +29,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Result, w};
 
 use crate::config::{OverlayCorner, OverlaySettings};
+use crate::i18n::{tr, trf};
 
 /// What the overlay can show, read once a second.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,6 +37,8 @@ pub struct OverlayReading {
     /// The active profile, e.g. "Game · GPU-heavy".
     pub profile: String,
     pub fps: Option<f32>,
+    /// Input latency in milliseconds.
+    pub latency_ms: Option<f32>,
     pub cpu_temp: Option<f32>,
     pub cpu_load: Option<f32>,
     pub cpu_power: Option<f32>,
@@ -65,13 +68,19 @@ pub fn arrange(reading: &OverlayReading, settings: &OverlaySettings) -> Vec<Vec<
     let load = |p: Option<f32>| p.map_or_else(dash, |p| (format!("{p:.0}%"), format!("{p:.0} %")));
     let watts = |w: Option<f32>| w.map_or_else(dash, |w| (format!("{w:.0}W"), format!("{w:.0} W")));
 
-    let mut parts: Vec<(&str, Vec<(String, String)>)> = Vec::new();
+    let mut parts: Vec<(String, Vec<(String, String)>)> = Vec::new();
     if settings.show_profile && !reading.profile.is_empty() {
-        parts.push(("", vec![(reading.profile.clone(), reading.profile.clone())]));
+        parts.push((String::new(), vec![(reading.profile.clone(), reading.profile.clone())]));
     }
     if settings.show_fps {
         let fps = reading.fps.map_or_else(|| ("–".to_string(), "– FPS".to_string()), |f| (format!("{f:.0}"), format!("{f:.0} FPS")));
-        parts.push(("FPS", vec![fps]));
+        parts.push(("FPS".into(), vec![fps]));
+    }
+    if settings.show_latency {
+        let latency = reading
+            .latency_ms
+            .map_or_else(|| ("–".to_string(), "– ms".to_string()), |ms| (format!("{ms:.0}ms"), format!("{ms:.0} ms")));
+        parts.push((tr("LAT"), vec![latency]));
     }
     let mut cpu = Vec::new();
     if settings.show_cpu_temp {
@@ -84,13 +93,13 @@ pub fn arrange(reading: &OverlayReading, settings: &OverlaySettings) -> Vec<Vec<
         cpu.push(watts(reading.cpu_power));
     }
     if !cpu.is_empty() {
-        parts.push(("CPU", cpu));
+        parts.push(("CPU".into(), cpu));
     }
     let gpu_shown = settings.show_gpu_temp || settings.show_gpu_load || settings.show_gpu_power;
     if reading.gpu_present && gpu_shown {
         let mut gpu = Vec::new();
         if reading.gpu_asleep {
-            gpu.push(("asleep".to_string(), "GPU asleep".to_string()));
+            gpu.push((tr("asleep"), tr("GPU asleep")));
         } else {
             if settings.show_gpu_temp {
                 gpu.push(temp(reading.gpu_temp));
@@ -102,11 +111,11 @@ pub fn arrange(reading: &OverlayReading, settings: &OverlaySettings) -> Vec<Vec<
                 gpu.push(watts(reading.gpu_power));
             }
         }
-        parts.push(("GPU", gpu));
+        parts.push(("GPU".into(), gpu));
     }
     if settings.show_fans {
-        let fans = reading.fan_rpm.map_or_else(|| ("–".to_string(), "– rpm".to_string()), |r| (r.to_string(), format!("{r} rpm")));
-        parts.push(("FAN", vec![fans]));
+        let fans = reading.fan_rpm.map_or_else(|| ("–".to_string(), trf("{} rpm", &[&"–"])), |r| (r.to_string(), trf("{} rpm", &[&r])));
+        parts.push((tr("FAN"), vec![fans]));
     }
 
     let items: Vec<Item> = if settings.grouped {
@@ -570,6 +579,7 @@ mod tests {
         OverlayReading {
             profile: "Game · GPU-heavy".into(),
             fps: Some(119.6),
+            latency_ms: None,
             cpu_temp: Some(65.2),
             cpu_load: Some(40.0),
             cpu_power: Some(28.4),

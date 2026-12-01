@@ -273,6 +273,33 @@ pub struct Config {
     pub overlay: bool,
     /// How the overlay looks and what it shows.
     pub overlay_settings: OverlaySettings,
+    /// While a game runs, background apps go into efficiency mode.
+    pub background_relief: bool,
+    /// Language of the interface.
+    pub language: Language,
+}
+
+/// Language of the interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Language {
+    /// The Windows display language if the app has it, otherwise English.
+    #[default]
+    Auto,
+    English,
+    Turkish,
+}
+
+impl Language {
+    pub const ALL: [Language; 3] = [Language::Auto, Language::English, Language::Turkish];
+
+    pub fn index(self) -> i32 {
+        Self::ALL.iter().position(|&l| l == self).unwrap_or(0) as i32
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied()).unwrap_or_default()
+    }
 }
 
 /// Where the overlay sits on the screen.
@@ -327,6 +354,7 @@ pub const OVERLAY_EDGE_DISTANCE_MAX: u32 = 40;
 pub enum OverlayItem {
     Profile,
     Fps,
+    Latency,
     CpuTemp,
     CpuLoad,
     CpuPower,
@@ -337,9 +365,10 @@ pub enum OverlayItem {
 }
 
 impl OverlayItem {
-    pub const ALL: [OverlayItem; 9] = [
+    pub const ALL: [OverlayItem; 10] = [
         OverlayItem::Profile,
         OverlayItem::Fps,
+        OverlayItem::Latency,
         OverlayItem::CpuTemp,
         OverlayItem::CpuLoad,
         OverlayItem::CpuPower,
@@ -353,6 +382,7 @@ impl OverlayItem {
         match self {
             OverlayItem::Profile => "Mode and profile",
             OverlayItem::Fps => "FPS",
+            OverlayItem::Latency => "Input latency",
             OverlayItem::CpuTemp => "CPU temperature",
             OverlayItem::CpuLoad => "CPU load",
             OverlayItem::CpuPower => "CPU power",
@@ -386,6 +416,8 @@ pub struct OverlaySettings {
     pub background_opacity: u32,
     pub show_profile: bool,
     pub show_fps: bool,
+    /// Input latency (games with NVIDIA Reflex).
+    pub show_latency: bool,
     pub show_cpu_temp: bool,
     pub show_cpu_load: bool,
     pub show_cpu_power: bool,
@@ -410,6 +442,7 @@ impl Default for OverlaySettings {
             background_opacity: 40,
             show_profile: false,
             show_fps: true,
+            show_latency: false,
             show_cpu_temp: true,
             show_cpu_load: true,
             show_cpu_power: false,
@@ -426,6 +459,7 @@ impl OverlaySettings {
         match item {
             OverlayItem::Profile => self.show_profile,
             OverlayItem::Fps => self.show_fps,
+            OverlayItem::Latency => self.show_latency,
             OverlayItem::CpuTemp => self.show_cpu_temp,
             OverlayItem::CpuLoad => self.show_cpu_load,
             OverlayItem::CpuPower => self.show_cpu_power,
@@ -440,6 +474,7 @@ impl OverlaySettings {
         let field = match item {
             OverlayItem::Profile => &mut self.show_profile,
             OverlayItem::Fps => &mut self.show_fps,
+            OverlayItem::Latency => &mut self.show_latency,
             OverlayItem::CpuTemp => &mut self.show_cpu_temp,
             OverlayItem::CpuLoad => &mut self.show_cpu_load,
             OverlayItem::CpuPower => &mut self.show_cpu_power,
@@ -475,6 +510,8 @@ impl Default for Config {
             games: Vec::new(),
             overlay: false,
             overlay_settings: OverlaySettings::default(),
+            background_relief: true,
+            language: Language::Auto,
         }
     }
 }
