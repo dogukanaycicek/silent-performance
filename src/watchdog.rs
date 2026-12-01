@@ -40,10 +40,20 @@ pub fn run(parent_pid: u32) {
         }
         CoUninitialize();
     }
-    // A GPU clock limit would otherwise stay until the driver restarts.
+    // A GPU clock limit and clock offsets would otherwise stay until the driver restarts.
     if let Ok(nvml) = nvml_wrapper::Nvml::init() {
         if let Ok(mut device) = nvml.device_by_index(0) {
             let _ = device.reset_gpu_locked_clocks();
+            if crate::sensors::gpu_offsets_marked() {
+                let reset = device.set_gpc_clock_vf_offset(0).and_then(|_| device.set_mem_clock_vf_offset(0));
+                match reset {
+                    Ok(()) => {
+                        crate::sensors::mark_gpu_offsets(false);
+                        log::write("Watchdog: GPU clock offsets reset");
+                    }
+                    Err(e) => log::write(format!("Watchdog: could not reset the GPU clock offsets: {e}")),
+                }
+            }
         }
     }
 }

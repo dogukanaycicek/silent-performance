@@ -131,6 +131,25 @@ fn max_array_value(counter: PDH_HCOUNTER) -> Option<f32> {
     }
 }
 
+/// File that exists while the app has GPU clock offsets set (in the app's local folder).
+const GPU_OFFSETS_MARKER: &str = "gpu-offsets-set";
+
+/// Records whether GPU clock offsets are set, for the watchdog.
+pub fn mark_gpu_offsets(set: bool) {
+    let Some(path) = crate::paths::local_dir().map(|d| d.join(GPU_OFFSETS_MARKER)) else { return };
+    if set {
+        let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
+        let _ = std::fs::write(&path, b"");
+    } else {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// Whether the app left GPU clock offsets set (it ended without resetting them).
+pub fn gpu_offsets_marked() -> bool {
+    crate::paths::local_dir().is_some_and(|d| d.join(GPU_OFFSETS_MARKER).exists())
+}
+
 pub struct Sensors {
     cpu: Option<CpuCounters>,
     nvml: Option<Nvml>,
@@ -162,6 +181,16 @@ impl Sensors {
             vram_used_mb: memory.as_ref().map(|m| m.used / (1024 * 1024)).unwrap_or(0),
             vram_total_mb: memory.as_ref().map(|m| m.total / (1024 * 1024)).unwrap_or(0),
         })
+    }
+
+    /// Sets the GPU core and memory clock offsets, MHz. Needs administrator rights. They stay
+    /// until set again or the driver restarts, so callers reset them (and mark that they are set,
+    /// see [`mark_gpu_offsets`], so the watchdog can reset them after a crash).
+    pub fn set_gpu_clock_offsets(&self, core: i32, memory: i32) -> Result<(), String> {
+        let nvml = self.nvml.as_ref().ok_or("NVIDIA driver not available")?;
+        let device = nvml.device_by_index(0).map_err(|e| e.to_string())?;
+        device.set_gpc_clock_vf_offset(core).map_err(|e| format!("core: {e}"))?;
+        device.set_mem_clock_vf_offset(memory).map_err(|e| format!("memory: {e}"))
     }
 
     /// GPU core and memory clock offsets in MHz (what overclocking tools such as MSI Afterburner

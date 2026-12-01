@@ -31,6 +31,11 @@ pub const GPU_TARGET_MAX_C: u32 = 85;
 /// GPU clock limit range in MHz; the top value means "no limit".
 pub const GPU_CLOCK_MIN_MHZ: u32 = 900;
 pub const GPU_CLOCK_MAX_MHZ: u32 = 2100;
+/// GPU clock offsets, MHz. The core offset moves in 5 MHz steps, the memory offset in 50 MHz steps.
+pub const GPU_CORE_OFFSET_MIN_MHZ: i32 = -200;
+pub const GPU_CORE_OFFSET_MAX_MHZ: i32 = 200;
+pub const GPU_MEMORY_OFFSET_MIN_MHZ: i32 = 0;
+pub const GPU_MEMORY_OFFSET_MAX_MHZ: i32 = 1500;
 
 /// Profile chosen the first time the laptop runs on battery / on the charger.
 pub const DEFAULT_BATTERY_PROFILE: &str = "quiet-battery";
@@ -117,6 +122,18 @@ pub struct PerformanceProfile {
     pub gpu_target_c: u32,
     /// Fixed GPU clock limit, MHz. `GPU_CLOCK_MAX_MHZ` means no limit.
     pub gpu_clock_limit_mhz: u32,
+    /// GPU core clock offset, MHz: an overclock above 0; together with a clock limit it works as
+    /// an undervolt (the limit is reached at a lower voltage).
+    #[serde(default)]
+    pub gpu_core_offset_mhz: i32,
+    /// GPU memory clock offset, MHz.
+    #[serde(default)]
+    pub gpu_memory_offset_mhz: i32,
+}
+
+/// `value` rounded to the nearest multiple of `step`.
+fn round_to(value: i32, step: i32) -> i32 {
+    (value as f32 / step as f32).round() as i32 * step
 }
 
 impl PerformanceProfile {
@@ -128,7 +145,15 @@ impl PerformanceProfile {
             gpu_boost: self.gpu_boost,
             gpu_target_c: self.gpu_target_c.clamp(GPU_TARGET_MIN_C, GPU_TARGET_MAX_C),
             gpu_clock_limit_mhz: ((self.gpu_clock_limit_mhz + 25) / 50 * 50).clamp(GPU_CLOCK_MIN_MHZ, GPU_CLOCK_MAX_MHZ),
+            gpu_core_offset_mhz: round_to(self.gpu_core_offset_mhz, 5).clamp(GPU_CORE_OFFSET_MIN_MHZ, GPU_CORE_OFFSET_MAX_MHZ),
+            gpu_memory_offset_mhz: round_to(self.gpu_memory_offset_mhz, 50)
+                .clamp(GPU_MEMORY_OFFSET_MIN_MHZ, GPU_MEMORY_OFFSET_MAX_MHZ),
         }
+    }
+
+    /// GPU core and memory clock offsets, MHz.
+    pub fn gpu_offsets(&self) -> (i32, i32) {
+        (self.gpu_core_offset_mhz, self.gpu_memory_offset_mhz)
     }
 
     /// The fixed clock limit, or `None` when set to "no limit".
@@ -217,6 +242,8 @@ fn builtin(
             gpu_boost: gpu.0,
             gpu_target_c: gpu.1,
             gpu_clock_limit_mhz: gpu.2,
+            gpu_core_offset_mhz: 0,
+            gpu_memory_offset_mhz: 0,
         },
     }
 }
@@ -774,8 +801,12 @@ mod tests {
             gpu_boost: true,
             gpu_target_c: 99,
             gpu_clock_limit_mhz: 123,
+            gpu_core_offset_mhz: 503,
+            gpu_memory_offset_mhz: -80,
         }
         .sanitized();
+        assert_eq!(p.gpu_offsets(), (GPU_CORE_OFFSET_MAX_MHZ, GPU_MEMORY_OFFSET_MIN_MHZ));
+        assert_eq!(PerformanceProfile { gpu_core_offset_mhz: -47, gpu_memory_offset_mhz: 520, ..p }.sanitized().gpu_offsets(), (-45, 500));
         assert_eq!(p.cpu_power_w, CPU_POWER_MAX_W);
         assert_eq!(p.cpu_temp_c, CPU_TEMP_MAX_C);
         assert_eq!(p.gpu_target_c, GPU_TARGET_MAX_C);

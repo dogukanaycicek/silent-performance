@@ -167,6 +167,8 @@ fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) 
     window.set_perf_gpu_boost(performance.gpu_boost);
     window.set_perf_gpu_target(performance.gpu_target_c as f32);
     window.set_perf_gpu_clock(performance.gpu_clock_limit_mhz as f32);
+    window.set_perf_gpu_core_offset(performance.gpu_core_offset_mhz as f32);
+    window.set_perf_gpu_memory_offset(performance.gpu_memory_offset_mhz as f32);
 }
 
 /// Shows the active mode, its profiles and the active profile's settings.
@@ -257,6 +259,10 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
         window.set_memory_main(format!("{:.1} / {:.1} GB", memory.used_mb as f32 / 1024.0, memory.total_mb as f32 / 1024.0).into());
         window.set_memory_detail(trf("{}% RAM used", &[&(memory.used_mb * 100 / memory.total_mb)]).into());
     }
+
+    window.set_gpu_offset_problem(
+        snapshot.gpu_offset_error.as_ref().map(|e| trf("The GPU driver did not accept the clock offsets: {}", &[e])).unwrap_or_default().into(),
+    );
 
     let (status, warning) = status_text(snapshot.state);
     window.set_status_text(tr(status).into());
@@ -432,7 +438,7 @@ fn conflict_text(snapshot: &Snapshot, running: &[system_check::Tool]) -> String 
             &[&snapshot.cpu_limit_overrides],
         ));
     }
-    if let Some((core, memory)) = snapshot.gpu_clock_offsets.filter(|&(core, memory)| core != 0 || memory != 0) {
+    if let Some((core, memory)) = snapshot.gpu_clock_offsets.filter(|&offsets| offsets != snapshot.gpu_offsets_applied) {
         parts.push(trf(
             "Another program has changed the GPU clocks (core {} MHz, memory {} MHz), so the temperature target and the clock limit may not work as set.",
             &[&format!("{core:+}"), &format!("{memory:+}")],
@@ -1071,7 +1077,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let config = config.clone();
         let window_weak = window.as_weak();
         let send_config = send_config.clone();
-        move |mode, cpu_w, cpu_c, gpu_boost, gpu_target, gpu_clock| {
+        move |mode, cpu_w, cpu_c, gpu_boost, gpu_target, gpu_clock, core_offset, memory_offset| {
             let edited = PerformanceProfile {
                 bios_mode: BiosMode::from_index(mode),
                 cpu_power_w: cpu_w.round() as u32,
@@ -1079,6 +1085,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 gpu_boost,
                 gpu_target_c: gpu_target.round() as u32,
                 gpu_clock_limit_mhz: gpu_clock.round() as u32,
+                gpu_core_offset_mhz: core_offset.round() as i32,
+                gpu_memory_offset_mhz: memory_offset.round() as i32,
             };
             let active = config.borrow().active.clone();
             config.borrow_mut().update_performance(&active, edited);
