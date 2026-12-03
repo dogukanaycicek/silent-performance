@@ -36,6 +36,9 @@ pub const GPU_CORE_OFFSET_MIN_MHZ: i32 = -200;
 pub const GPU_CORE_OFFSET_MAX_MHZ: i32 = 200;
 pub const GPU_MEMORY_OFFSET_MIN_MHZ: i32 = 0;
 pub const GPU_MEMORY_OFFSET_MAX_MHZ: i32 = 1500;
+/// Upper bound for a stored highest CPU clock (MHz), only against broken settings files; the
+/// setting's real range comes from the CPU.
+const CPU_CLOCK_MAX_MHZ: u32 = 9900;
 
 /// Profile chosen the first time the laptop runs on battery / on the charger.
 pub const DEFAULT_BATTERY_PROFILE: &str = "quiet-battery";
@@ -129,6 +132,16 @@ pub struct PerformanceProfile {
     /// GPU memory clock offset, MHz.
     #[serde(default)]
     pub gpu_memory_offset_mhz: i32,
+    /// CPU turbo: the CPU may run above its base clock.
+    #[serde(default = "turbo_on")]
+    pub cpu_turbo: bool,
+    /// Highest CPU clock while turbo is on, MHz; 0 leaves it to the CPU.
+    #[serde(default)]
+    pub cpu_max_mhz: u32,
+}
+
+fn turbo_on() -> bool {
+    true
 }
 
 /// `value` rounded to the nearest multiple of `step`.
@@ -148,6 +161,9 @@ impl PerformanceProfile {
             gpu_core_offset_mhz: round_to(self.gpu_core_offset_mhz, 5).clamp(GPU_CORE_OFFSET_MIN_MHZ, GPU_CORE_OFFSET_MAX_MHZ),
             gpu_memory_offset_mhz: round_to(self.gpu_memory_offset_mhz, 50)
                 .clamp(GPU_MEMORY_OFFSET_MIN_MHZ, GPU_MEMORY_OFFSET_MAX_MHZ),
+            cpu_turbo: self.cpu_turbo,
+            // The CPU's own range is applied when the setting is used (see `cpu_clock`).
+            cpu_max_mhz: (self.cpu_max_mhz.min(CPU_CLOCK_MAX_MHZ) + 50) / 100 * 100,
         }
     }
 
@@ -244,6 +260,8 @@ fn builtin(
             gpu_clock_limit_mhz: gpu.2,
             gpu_core_offset_mhz: 0,
             gpu_memory_offset_mhz: 0,
+            cpu_turbo: true,
+            cpu_max_mhz: 0,
         },
     }
 }
@@ -803,8 +821,11 @@ mod tests {
             gpu_clock_limit_mhz: 123,
             gpu_core_offset_mhz: 503,
             gpu_memory_offset_mhz: -80,
+            cpu_turbo: true,
+            cpu_max_mhz: 3549,
         }
         .sanitized();
+        assert_eq!(p.cpu_max_mhz, 3500, "rounded to a 100 MHz step");
         assert_eq!(p.gpu_offsets(), (GPU_CORE_OFFSET_MAX_MHZ, GPU_MEMORY_OFFSET_MIN_MHZ));
         assert_eq!(PerformanceProfile { gpu_core_offset_mhz: -47, gpu_memory_offset_mhz: 520, ..p }.sanitized().gpu_offsets(), (-45, 500));
         assert_eq!(p.cpu_power_w, CPU_POWER_MAX_W);

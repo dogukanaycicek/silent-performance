@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 
 use crate::config::{BiosMode, Config, PerformanceProfile};
+use crate::cpu_clock::{self, ClockSetting};
 use crate::fan::{FanBoost, FanCommand, FanController};
 use crate::gpu_limit::GpuLimiter;
 use crate::hp_bios::{self, HpBios};
@@ -115,7 +116,31 @@ fn apply_cpu_limits(ryzen: &RyzenSmu, performance: &PerformanceProfile) {
     }
 }
 
-/// Applies a profile's BIOS mode, GPU boost and CPU limits.
+/// The profile's CPU turbo and highest clock, fitted to the CPU's own range.
+fn clock_setting(performance: &PerformanceProfile) -> ClockSetting {
+    ClockSetting::from_profile(performance.cpu_turbo, performance.cpu_max_mhz, cpu_clock::clock_range())
+}
+
+fn clock_text(setting: ClockSetting) -> String {
+    match (setting.turbo, setting.max_mhz) {
+        (false, _) => "turbo off".into(),
+        (true, Some(mhz)) => format!("turbo up to {mhz} MHz"),
+        (true, None) => "turbo on".into(),
+    }
+}
+
+/// Puts the power plan's own CPU turbo and clock values back when dropped (also during a panic).
+struct CpuClockGuard;
+
+impl Drop for CpuClockGuard {
+    fn drop(&mut self) {
+        if let Err(e) = cpu_clock::restore() {
+            log::write(format!("Could not put back the CPU turbo and clock settings: {e}"));
+        }
+    }
+}
+
+/// Applies a profile's BIOS mode, GPU boost, CPU limits, and CPU turbo and highest clock.
 fn apply_performance(bios: Option<&HpBios>, ryzen: Option<&RyzenSmu>, performance: &PerformanceProfile) {
     if let Some(b) = bios {
         if let Err(e) = b.set_thermal_mode(bios_mode_value(performance.bios_mode)) {
@@ -128,9 +153,18 @@ fn apply_performance(bios: Option<&HpBios>, ryzen: Option<&RyzenSmu>, performanc
     if let Some(r) = ryzen {
         apply_cpu_limits(r, performance);
     }
+    let clock = clock_setting(performance);
+    if let Err(e) = cpu_clock::apply(clock) {
+        log::write(format!("Could not set the CPU turbo and highest clock: {e}"));
+    }
     log::write(format!(
-        "Performance applied: {:?}, CPU {} W / {} °C, GPU boost {}, GPU target {} °C",
-        performance.bios_mode, performance.cpu_power_w, performance.cpu_temp_c, performance.gpu_boost, performance.gpu_target_c
+        "Performance applied: {:?}, CPU {} W / {} °C, {}, GPU boost {}, GPU target {} °C",
+        performance.bios_mode,
+        performance.cpu_power_w,
+        performance.cpu_temp_c,
+        clock_text(clock),
+        performance.gpu_boost,
+        performance.gpu_target_c
     ));
 }
 
@@ -162,6 +196,9 @@ const FAN_READ_IDLE_S: u64 = 10;
 const OVERRIDE_WINDOW_S: u64 = 300;
 /// GPU clock offsets are read this often (seconds).
 const GPU_OFFSETS_EVERY_S: u64 = 10;
+/// The power plan's CPU turbo and clock values are checked this often (seconds), in case another
+/// plan was chosen or another program changed them.
+const CPU_CLOCK_CHECK_EVERY_S: u64 = 10;
 
 /// First wait between NVML reconnects while the driver keeps failing (seconds); it doubles up to
 /// `RECONNECT_MAX_S`. After `RECONNECT_QUIET_S` without errors a new failure is handled at once.
@@ -273,9 +310,11 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
         // Offsets left set by a crash are reset with the first profile applied.
         let clock_guard =
             ClockGuard { sensors: &sensors, limited: Cell::new(false), offsets_set: Cell::new(crate::sensors::gpu_offsets_marked()) };
+        let _cpu_clock_guard = is_admin.then_some(CpuClockGuard);
         let hardware = Hardware { bios: bios.as_ref(), ryzen: ryzen.as_ref(), sensors: &sensors };
         work_loop(&mut config, is_admin, &hardware, &guard, &clock_guard, &shared, &commands);
-        // The guards drop here (also during a panic): automatic fans, no GPU clock limit.
+        // The guards drop here (also during a panic): automatic fans, no GPU clock limit, the
+        // power plan's own CPU turbo and clock values.
     }
     drop(ryzen);
     drop(sensors);
@@ -319,6 +358,7 @@ fn work_loop(
     let mut applied_offsets: Option<(i32, i32)> = None;
     let mut offset_error: Option<((i32, i32), String)> = None;
     let mut reconnect = ReconnectPacer::default();
+    let mut last_clock_check = Instant::now();
     loop {
         // Wait for the next tick while handling commands as they arrive.
         loop {
@@ -385,6 +425,16 @@ fn work_loop(
                     ));
                     reapplied_since_log = 0;
                     last_reapply_log = Some(Instant::now());
+                }
+            }
+        }
+        if is_admin && last_clock_check.elapsed().as_secs() >= CPU_CLOCK_CHECK_EVERY_S {
+            last_clock_check = Instant::now();
+            let clock = clock_setting(&performance);
+            if cpu_clock::drifted(clock) {
+                match cpu_clock::apply(clock) {
+                    Ok(()) => log::write(format!("CPU turbo and clock settings were changed elsewhere; set again ({})", clock_text(clock))),
+                    Err(e) => log::write(format!("Could not set the CPU turbo and highest clock again: {e}")),
                 }
             }
         }

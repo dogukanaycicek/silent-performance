@@ -1,6 +1,7 @@
 //! Watchdog: a second copy of the app started as `--watchdog <pid>`. It sleeps until the main
 //! process ends for any reason (normal exit, crash, or being killed) and then hands the fans back
-//! to BIOS automatic control. Waiting on a process handle costs no CPU time.
+//! to BIOS automatic control and undoes the app's other settings that would outlive it. Waiting on
+//! a process handle costs no CPU time.
 
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
@@ -39,6 +40,10 @@ pub fn run(parent_pid: u32) {
             Err(e) => log::write(format!("Watchdog: could not restore automatic fans: {e}")),
         }
         CoUninitialize();
+    }
+    // The power plan keeps a CPU turbo or clock change across restarts: put its own values back.
+    if let Err(e) = crate::cpu_clock::restore() {
+        log::write(format!("Watchdog: could not put back the CPU turbo and clock settings: {e}"));
     }
     // A GPU clock limit and clock offsets would otherwise stay until the driver restarts.
     if let Ok(nvml) = nvml_wrapper::Nvml::init() {

@@ -93,16 +93,18 @@ component SettingRow inherits HorizontalLayout {
     in property <float> minimum;
     in property <float> maximum;
     in-out property <float> value;
+    in property <bool> enabled: true;
     callback edited(float);
     spacing: 8px;
-    Text { text: root.label; width: 130px; vertical-alignment: center; color: Palette.foreground; }
+    Text { text: root.label; width: 130px; vertical-alignment: center; color: Palette.foreground; opacity: root.enabled ? 1 : 0.5; }
     Slider {
         minimum: root.minimum;
         maximum: root.maximum;
+        enabled: root.enabled;
         value <=> root.value;
         changed(v) => { root.edited(v); }
     }
-    Text { text: root.value-text; width: 72px; horizontal-alignment: right; vertical-alignment: center; color: Palette.foreground; }
+    Text { text: root.value-text; width: 72px; horizontal-alignment: right; vertical-alignment: center; color: Palette.foreground; opacity: root.enabled ? 1 : 0.5; }
 }
 
 export component AppWindow inherits Window {
@@ -160,6 +162,14 @@ export component AppWindow inherits Window {
     in-out property <int> perf-bios-mode: 1;
     in-out property <float> perf-cpu-w: 45;
     in-out property <float> perf-cpu-c: 95;
+    in-out property <bool> perf-cpu-turbo: true;
+    // Highest CPU clock; at cpu-top-mhz it means no limit.
+    in-out property <float> perf-cpu-max: 0;
+    // The CPU's base clock and the top of the highest-clock setting, as the CPU reports them (0: unknown).
+    in property <float> cpu-base-mhz: 0;
+    in property <float> cpu-max-mhz: 0;
+    in property <float> cpu-lowest-mhz: 0;
+    in property <float> cpu-top-mhz: 0;
     in-out property <bool> perf-gpu-boost: true;
     in-out property <float> perf-gpu-target: 85;
     in-out property <float> perf-gpu-clock: 2100;
@@ -176,7 +186,7 @@ export component AppWindow inherits Window {
     callback delete-profile();
     callback reset-profile();
     callback profile-edited(float, float, float, float, float);
-    callback performance-edited(int, float, float, bool, float, float, float, float);
+    callback performance-edited(int, float, float, bool, float, bool, float, float, float, float);
     callback fan-control-toggled(bool);
     callback start-with-windows-toggled(bool);
     callback restart-as-admin();
@@ -230,12 +240,13 @@ export component AppWindow inherits Window {
     callback language-chosen(int);
 
     function send-performance() {
-        root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock,
-            root.perf-gpu-core-offset-saved, root.perf-gpu-memory-offset-saved);
+        root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-cpu-turbo, root.perf-cpu-max,
+            root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock, root.perf-gpu-core-offset-saved, root.perf-gpu-memory-offset-saved);
     }
 
     function save-gpu-offsets() {
-        root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock,
+        root.performance-edited(root.perf-bios-mode, root.perf-cpu-w, root.perf-cpu-c, root.perf-cpu-turbo, root.perf-cpu-max,
+            root.perf-gpu-boost, root.perf-gpu-target, root.perf-gpu-clock,
             round(root.perf-gpu-core-offset / 5) * 5, round(root.perf-gpu-memory-offset / 50) * 50);
     }
 
@@ -461,6 +472,21 @@ export component AppWindow inherits Window {
                                 edited => { root.send-performance(); }
                             }
                             Hint { text: @tr("Above the power limit the CPU slows down; at the temperature limit it slows down to stay there. HP's own setting is 65 W and 95 °C."); }
+                            Switch {
+                                text: @tr("Turbo (above the base clock)");
+                                checked <=> root.perf-cpu-turbo;
+                                toggled => { root.send-performance(); }
+                            }
+                            if root.cpu-top-mhz > 0: SettingRow {
+                                label: @tr("Highest clock"); minimum: root.cpu-lowest-mhz; maximum: root.cpu-top-mhz; value <=> root.perf-cpu-max;
+                                enabled: root.perf-cpu-turbo;
+                                value-text: !root.perf-cpu-turbo ? round(root.cpu-base-mhz / 100) * 100 + " MHz"
+                                    : root.perf-cpu-max >= root.cpu-top-mhz - 50 ? @tr("No limit") : round(root.perf-cpu-max / 100) * 100 + " MHz";
+                                edited => { root.send-performance(); }
+                            }
+                            if root.cpu-top-mhz > 0: Hint {
+                                text: @tr("Turbo lets the CPU run above its base clock of {} MHz, up to {} MHz (as the CPU reports them). With turbo off, or a lower highest clock, the CPU runs cooler and somewhat slower.", round(root.cpu-base-mhz), round(root.cpu-max-mhz));
+                            }
                             Text { text: @tr("GPU"); font-size: 12px; color: Palette.foreground; opacity: 0.7; }
                             Switch {
                                 text: @tr("Dynamic Boost (up to 100 W instead of 80 W)");
