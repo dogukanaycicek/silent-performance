@@ -194,6 +194,14 @@ pub enum Command {
 const FAN_READ_IDLE_S: u64 = 10;
 /// CPU limit changes by other programs are counted over this many seconds.
 const OVERRIDE_WINDOW_S: u64 = 300;
+/// The warning about another program changing the CPU limits needs this many changes within
+/// `OVERRIDE_WINDOW_S`: HP's software did it about every 30 s, while the BIOS on its own resets them
+/// once every few minutes during games, which the app fixes within a second.
+pub const OVERRIDES_TO_WARN: u32 = 3;
+/// For this many seconds after the app applies a profile, changed CPU limits are its own doing:
+/// the BIOS sets its own limits for the new mode about a second later, and the power table can
+/// still show the previous ones. They are set again but not counted as another program's change.
+const APPLY_SETTLE_S: u64 = 10;
 /// GPU clock offsets are read this often (seconds).
 const GPU_OFFSETS_EVERY_S: u64 = 10;
 /// The power plan's CPU turbo and clock values are checked this often (seconds), in case another
@@ -342,6 +350,7 @@ fn work_loop(
     let mut boost = FanBoost::default();
     let mut gpu_limiter = GpuLimiter::default();
     let mut applied_performance: Option<PerformanceProfile> = None;
+    let mut last_apply: Option<Instant> = None;
     let mut applied_clock_limit: Option<Option<u32>> = None;
     let mut reapplied_since_log: u32 = 0;
     let mut last_reapply_log: Option<Instant> = None;
@@ -411,20 +420,26 @@ fn work_loop(
         if is_admin && applied_performance != Some(performance) {
             apply_performance(bios, ryzen, &performance);
             applied_performance = Some(performance);
+            last_apply = Some(Instant::now());
         } else if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
             if cpu_limits_drifted(table, &performance) {
                 apply_cpu_limits(r, &performance);
                 // HP's software hands the fans to the BIOS at the same moments: take them back now.
                 fan.resend_now();
-                reapplied_since_log += 1;
-                overrides.push_back(Instant::now());
-                if last_reapply_log.is_none_or(|t| t.elapsed().as_secs() >= CPU_LIMIT_LOG_EVERY_S) {
-                    log::write(format!(
-                        "CPU limits overwritten by other software ({:.0} W / {:.0} °C); re-applied {} time(s) since last note",
-                        table.stapm_limit_w, table.tctl_limit_c, reapplied_since_log
-                    ));
-                    reapplied_since_log = 0;
-                    last_reapply_log = Some(Instant::now());
+                // Shortly after the app's own change this is the BIOS and the power table catching
+                // up, not another program.
+                let settling = last_apply.is_some_and(|t| t.elapsed().as_secs() < APPLY_SETTLE_S);
+                if !settling {
+                    reapplied_since_log += 1;
+                    overrides.push_back(Instant::now());
+                    if last_reapply_log.is_none_or(|t| t.elapsed().as_secs() >= CPU_LIMIT_LOG_EVERY_S) {
+                        log::write(format!(
+                            "CPU limits overwritten by other software ({:.0} W / {:.0} °C); re-applied {} time(s) since last note",
+                            table.stapm_limit_w, table.tctl_limit_c, reapplied_since_log
+                        ));
+                        reapplied_since_log = 0;
+                        last_reapply_log = Some(Instant::now());
+                    }
                 }
             }
         }
@@ -462,6 +477,9 @@ fn work_loop(
                         clock_guard.offsets_set.set(set);
                         crate::sensors::mark_gpu_offsets(set);
                         log::write(format!("GPU clock offsets set: core {:+} MHz, memory {:+} MHz", wanted.0, wanted.1));
+                        // Read them back below, so the warning does not compare the new offsets
+                        // with a reading from before the change.
+                        last_offsets_read = None;
                     }
                     Err(e) => {
                         log::write(format!("GPU clock offsets {wanted:?} refused: {e}"));
