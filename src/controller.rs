@@ -163,6 +163,50 @@ const OVERRIDE_WINDOW_S: u64 = 300;
 /// GPU clock offsets are read this often (seconds).
 const GPU_OFFSETS_EVERY_S: u64 = 10;
 
+/// First wait between NVML reconnects while the driver keeps failing (seconds); it doubles up to
+/// `RECONNECT_MAX_S`. After `RECONNECT_QUIET_S` without errors a new failure is handled at once.
+const RECONNECT_MIN_S: u64 = 30;
+const RECONNECT_MAX_S: u64 = 1800;
+const RECONNECT_QUIET_S: u64 = 600;
+
+/// Paces NVML reconnects after GPU driver errors: the first at once, then further apart while the
+/// driver keeps failing, so a GPU that stays broken does not fill the log.
+#[derive(Debug)]
+struct ReconnectPacer {
+    since_s: Option<u64>,
+    wait_s: u64,
+    quiet_s: u64,
+}
+
+impl Default for ReconnectPacer {
+    fn default() -> Self {
+        Self { since_s: None, wait_s: RECONNECT_MIN_S, quiet_s: 0 }
+    }
+}
+
+impl ReconnectPacer {
+    /// Called once per second with whether NVML needs reconnecting; true when it is time to.
+    fn tick(&mut self, lost: bool) -> bool {
+        if let Some(s) = self.since_s.as_mut() {
+            *s += 1;
+        }
+        if !lost {
+            self.quiet_s += 1;
+            return false;
+        }
+        let new_failure = self.quiet_s >= RECONNECT_QUIET_S;
+        self.quiet_s = 0;
+        match self.since_s {
+            None => {}
+            Some(_) if new_failure => self.wait_s = RECONNECT_MIN_S,
+            Some(s) if s < self.wait_s => return false,
+            Some(_) => self.wait_s = (self.wait_s * 2).min(RECONNECT_MAX_S),
+        }
+        self.since_s = Some(0);
+        true
+    }
+}
+
 /// Hands the fans back to the BIOS when dropped (also during a panic), if the worker had taken them over.
 struct FanGuard<'a> {
     bios: Option<&'a HpBios>,
@@ -274,6 +318,7 @@ fn work_loop(
     // refusal, so a refused setting is not retried every second.
     let mut applied_offsets: Option<(i32, i32)> = None;
     let mut offset_error: Option<((i32, i32), String)> = None;
+    let mut reconnect = ReconnectPacer::default();
     loop {
         // Wait for the next tick while handling commands as they arrive.
         loop {
@@ -299,6 +344,18 @@ fn work_loop(
             cpu.temp_c = Some(tctl);
         }
         let cpu_power = ryzen.and_then(RyzenSmu::power_table);
+        // After a GPU driver crash NVML keeps failing until it is opened again. The crash has also
+        // cleared the clock limit and offsets, so they are set again below.
+        if reconnect.tick(sensors.gpu_lost()) {
+            if sensors.reconnect_gpu() {
+                log::write("NVIDIA driver error: reconnected, GPU settings are applied again");
+            } else {
+                log::write("NVIDIA driver error: could not reconnect yet");
+            }
+            applied_offsets = None;
+            applied_clock_limit = None;
+            offset_error = None;
+        }
         let gpu = sensors.gpu();
         let memory = sensors.memory();
         if let Some(b) = bios {
@@ -475,6 +532,35 @@ mod tests {
 
     fn table(watts: f32, celsius: f32) -> PowerTable {
         PowerTable { stapm_limit_w: watts, fast_limit_w: watts, slow_limit_w: watts, tctl_limit_c: celsius, ..Default::default() }
+    }
+
+    #[test]
+    fn reconnects_at_once_then_further_apart() {
+        let mut pacer = ReconnectPacer::default();
+        let times: Vec<u64> = (0..400).filter(|_| pacer.tick(true)).collect();
+        assert_eq!(times, vec![0, 30, 90, 210], "waits of 30, 60 and 120 s");
+    }
+
+    #[test]
+    fn never_waits_longer_than_the_maximum() {
+        let mut pacer = ReconnectPacer::default();
+        let times: Vec<u64> = (0..20_000).filter(|_| pacer.tick(true)).collect();
+        let longest = times.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        assert_eq!(longest, RECONNECT_MAX_S);
+    }
+
+    #[test]
+    fn a_new_failure_after_a_quiet_spell_is_handled_at_once() {
+        let mut pacer = ReconnectPacer::default();
+        for _ in 0..300 {
+            pacer.tick(true);
+        }
+        for _ in 0..RECONNECT_QUIET_S {
+            assert!(!pacer.tick(false));
+        }
+        assert!(pacer.tick(true), "driver worked for 10 minutes, then failed again");
+        assert!(!pacer.tick(true));
+        assert_eq!((0..RECONNECT_MIN_S).filter(|_| pacer.tick(true)).count(), 1, "back to the short wait");
     }
 
     #[test]

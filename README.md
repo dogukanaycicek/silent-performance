@@ -23,6 +23,7 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 - Fan curves that keep the BIOS from taking the fans back, with an emergency full-speed mode
 - CPU temperature and power limits, re-applied when other software overwrites them
 - GPU power level (80 W / 100 W) and a soft temperature target (70–85 °C): fans first, then small clock reductions
+- GPU overclocking and undervolting per profile: a core clock limit plus core and memory clock offsets, saved with their own button; set again by itself if the graphics driver restarts after a crash
 - Game detection: games in Steam, Epic, GOG and Xbox app folders switch to their profile when they start and back when they close; the profile picked during a game is remembered for it
 - In-game overlay (Ctrl+Shift+O) that does not inject into the game: position, layout, size, colors and shown values are adjustable, and FPS is counted for DirectX 10, 11 and 12 games
 - Input latency in the overlay and the quick menu, for games with NVIDIA Reflex (the "PC Latency" of NVIDIA's own overlay)
@@ -38,12 +39,11 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 ## Planned features
 
 - A separate, gentler fan curve for the CPU temperature
-- GPU memory overclock and undervolt page with explanations
 - Keyboard lighting
 
 ## Safety
 
-- If the app stops or crashes, fans return to BIOS automatic control.
+- If the app stops or crashes, fans return to BIOS automatic control and the GPU clock limit and offsets are removed.
 - All user-adjustable limits have hard caps.
 
 ## Disclaimer
