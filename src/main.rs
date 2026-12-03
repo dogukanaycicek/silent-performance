@@ -455,7 +455,7 @@ fn foreground_pid() -> u32 {
 /// Windows does not record which program changed them, so the known ones running now are named.
 fn conflict_text(snapshot: &Snapshot, running: &[system_check::Tool]) -> String {
     let mut parts = Vec::new();
-    if snapshot.cpu_limit_overrides > 0 {
+    if snapshot.cpu_limit_overrides >= controller::OVERRIDES_TO_WARN {
         parts.push(trf(
             "Another program keeps changing the CPU limits ({} times in the last 5 minutes); this app sets them back each time.",
             &[&snapshot.cpu_limit_overrides],
