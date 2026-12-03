@@ -58,14 +58,20 @@ pub struct Snapshot {
     /// How often another program changed the CPU limits in the last 5 minutes (each time set back).
     pub cpu_limit_overrides: u32,
     /// GPU core and memory clock offsets in MHz, read every 10 seconds while the GPU is awake.
-    /// This app never sets them, so anything but zero comes from another program.
     pub gpu_clock_offsets: Option<(i32, i32)>,
+    /// The offsets this app set, so different ones read back come from another program.
+    pub gpu_offsets_applied: (i32, i32),
+    /// Why the driver refused the profile's GPU clock offsets, if it did.
+    pub gpu_offset_error: Option<String>,
 }
 
-/// Removes any GPU clock limit when dropped, so the GPU never stays capped after the app ends.
+/// Removes any GPU clock limit and clock offsets when dropped, so the GPU never stays capped or
+/// overclocked after the app ends.
 struct ClockGuard<'a> {
     sensors: &'a Sensors,
     limited: Cell<bool>,
+    /// Offsets other than zero were set this session (or left over from a crash).
+    offsets_set: Cell<bool>,
 }
 
 impl Drop for ClockGuard<'_> {
@@ -74,6 +80,15 @@ impl Drop for ClockGuard<'_> {
             match self.sensors.set_gpu_clock_limit(None) {
                 Ok(()) => log::write("GPU clock limit removed"),
                 Err(e) => log::write(format!("Could not remove the GPU clock limit: {e}")),
+            }
+        }
+        if self.offsets_set.get() {
+            match self.sensors.set_gpu_clock_offsets(0, 0) {
+                Ok(()) => {
+                    crate::sensors::mark_gpu_offsets(false);
+                    log::write("GPU clock offsets reset");
+                }
+                Err(e) => log::write(format!("Could not reset the GPU clock offsets: {e}")),
             }
         }
     }
@@ -148,6 +163,50 @@ const OVERRIDE_WINDOW_S: u64 = 300;
 /// GPU clock offsets are read this often (seconds).
 const GPU_OFFSETS_EVERY_S: u64 = 10;
 
+/// First wait between NVML reconnects while the driver keeps failing (seconds); it doubles up to
+/// `RECONNECT_MAX_S`. After `RECONNECT_QUIET_S` without errors a new failure is handled at once.
+const RECONNECT_MIN_S: u64 = 30;
+const RECONNECT_MAX_S: u64 = 1800;
+const RECONNECT_QUIET_S: u64 = 600;
+
+/// Paces NVML reconnects after GPU driver errors: the first at once, then further apart while the
+/// driver keeps failing, so a GPU that stays broken does not fill the log.
+#[derive(Debug)]
+struct ReconnectPacer {
+    since_s: Option<u64>,
+    wait_s: u64,
+    quiet_s: u64,
+}
+
+impl Default for ReconnectPacer {
+    fn default() -> Self {
+        Self { since_s: None, wait_s: RECONNECT_MIN_S, quiet_s: 0 }
+    }
+}
+
+impl ReconnectPacer {
+    /// Called once per second with whether NVML needs reconnecting; true when it is time to.
+    fn tick(&mut self, lost: bool) -> bool {
+        if let Some(s) = self.since_s.as_mut() {
+            *s += 1;
+        }
+        if !lost {
+            self.quiet_s += 1;
+            return false;
+        }
+        let new_failure = self.quiet_s >= RECONNECT_QUIET_S;
+        self.quiet_s = 0;
+        match self.since_s {
+            None => {}
+            Some(_) if new_failure => self.wait_s = RECONNECT_MIN_S,
+            Some(s) if s < self.wait_s => return false,
+            Some(_) => self.wait_s = (self.wait_s * 2).min(RECONNECT_MAX_S),
+        }
+        self.since_s = Some(0);
+        true
+    }
+}
+
 /// Hands the fans back to the BIOS when dropped (also during a panic), if the worker had taken them over.
 struct FanGuard<'a> {
     bios: Option<&'a HpBios>,
@@ -211,7 +270,9 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
     };
     {
         let guard = FanGuard { bios: bios.as_ref(), engaged: Cell::new(false) };
-        let clock_guard = ClockGuard { sensors: &sensors, limited: Cell::new(false) };
+        // Offsets left set by a crash are reset with the first profile applied.
+        let clock_guard =
+            ClockGuard { sensors: &sensors, limited: Cell::new(false), offsets_set: Cell::new(crate::sensors::gpu_offsets_marked()) };
         let hardware = Hardware { bios: bios.as_ref(), ryzen: ryzen.as_ref(), sensors: &sensors };
         work_loop(&mut config, is_admin, &hardware, &guard, &clock_guard, &shared, &commands);
         // The guards drop here (also during a panic): automatic fans, no GPU clock limit.
@@ -253,6 +314,11 @@ fn work_loop(
     let mut overrides: VecDeque<Instant> = VecDeque::new();
     let mut gpu_clock_offsets: Option<(i32, i32)> = None;
     let mut last_offsets_read: Option<Instant> = None;
+    // Offsets set on the GPU (`None` until set, and again after the GPU slept), and the last
+    // refusal, so a refused setting is not retried every second.
+    let mut applied_offsets: Option<(i32, i32)> = None;
+    let mut offset_error: Option<((i32, i32), String)> = None;
+    let mut reconnect = ReconnectPacer::default();
     loop {
         // Wait for the next tick while handling commands as they arrive.
         loop {
@@ -278,6 +344,18 @@ fn work_loop(
             cpu.temp_c = Some(tctl);
         }
         let cpu_power = ryzen.and_then(RyzenSmu::power_table);
+        // After a GPU driver crash NVML keeps failing until it is opened again. The crash has also
+        // cleared the clock limit and offsets, so they are set again below.
+        if reconnect.tick(sensors.gpu_lost()) {
+            if sensors.reconnect_gpu() {
+                log::write("NVIDIA driver error: reconnected, GPU settings are applied again");
+            } else {
+                log::write("NVIDIA driver error: could not reconnect yet");
+            }
+            applied_offsets = None;
+            applied_clock_limit = None;
+            offset_error = None;
+        }
         let gpu = sensors.gpu();
         let memory = sensors.memory();
         if let Some(b) = bios {
@@ -296,6 +374,8 @@ fn work_loop(
         } else if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
             if cpu_limits_drifted(table, &performance) {
                 apply_cpu_limits(r, &performance);
+                // HP's software hands the fans to the BIOS at the same moments: take them back now.
+                fan.resend_now();
                 reapplied_since_log += 1;
                 overrides.push_back(Instant::now());
                 if last_reapply_log.is_none_or(|t| t.elapsed().as_secs() >= CPU_LIMIT_LOG_EVERY_S) {
@@ -314,6 +394,31 @@ fn work_loop(
         let gpu_temp = awake_gpu.map(|g| g.temp_c);
         while overrides.front().is_some_and(|t| t.elapsed().as_secs() >= OVERRIDE_WINDOW_S) {
             overrides.pop_front();
+        }
+        // GPU clock offsets of the profile: written only once the user set some (or a crash left
+        // some), and again after the GPU slept.
+        if awake_gpu.is_none() {
+            applied_offsets = None;
+        } else if is_admin {
+            let wanted = performance.gpu_offsets();
+            let refused = offset_error.as_ref().is_some_and(|(offsets, _)| *offsets == wanted);
+            let needed = wanted != (0, 0) || clock_guard.offsets_set.get();
+            if needed && applied_offsets != Some(wanted) && !refused {
+                match sensors.set_gpu_clock_offsets(wanted.0, wanted.1) {
+                    Ok(()) => {
+                        applied_offsets = Some(wanted);
+                        offset_error = None;
+                        let set = wanted != (0, 0);
+                        clock_guard.offsets_set.set(set);
+                        crate::sensors::mark_gpu_offsets(set);
+                        log::write(format!("GPU clock offsets set: core {:+} MHz, memory {:+} MHz", wanted.0, wanted.1));
+                    }
+                    Err(e) => {
+                        log::write(format!("GPU clock offsets {wanted:?} refused: {e}"));
+                        offset_error = Some((wanted, e));
+                    }
+                }
+            }
         }
         if awake_gpu.is_none() {
             gpu_clock_offsets = None;
@@ -413,6 +518,8 @@ fn work_loop(
                 fan_boost: boost.active(),
                 cpu_limit_overrides: overrides.len() as u32,
                 gpu_clock_offsets,
+                gpu_offsets_applied: applied_offsets.unwrap_or((0, 0)),
+                gpu_offset_error: offset_error.as_ref().map(|(_, e)| e.clone()),
             };
         }
     }
@@ -425,6 +532,35 @@ mod tests {
 
     fn table(watts: f32, celsius: f32) -> PowerTable {
         PowerTable { stapm_limit_w: watts, fast_limit_w: watts, slow_limit_w: watts, tctl_limit_c: celsius, ..Default::default() }
+    }
+
+    #[test]
+    fn reconnects_at_once_then_further_apart() {
+        let mut pacer = ReconnectPacer::default();
+        let times: Vec<u64> = (0..400).filter(|_| pacer.tick(true)).collect();
+        assert_eq!(times, vec![0, 30, 90, 210], "waits of 30, 60 and 120 s");
+    }
+
+    #[test]
+    fn never_waits_longer_than_the_maximum() {
+        let mut pacer = ReconnectPacer::default();
+        let times: Vec<u64> = (0..20_000).filter(|_| pacer.tick(true)).collect();
+        let longest = times.windows(2).map(|w| w[1] - w[0]).max().unwrap();
+        assert_eq!(longest, RECONNECT_MAX_S);
+    }
+
+    #[test]
+    fn a_new_failure_after_a_quiet_spell_is_handled_at_once() {
+        let mut pacer = ReconnectPacer::default();
+        for _ in 0..300 {
+            pacer.tick(true);
+        }
+        for _ in 0..RECONNECT_QUIET_S {
+            assert!(!pacer.tick(false));
+        }
+        assert!(pacer.tick(true), "driver worked for 10 minutes, then failed again");
+        assert!(!pacer.tick(true));
+        assert_eq!((0..RECONNECT_MIN_S).filter(|_| pacer.tick(true)).count(), 1, "back to the short wait");
     }
 
     #[test]

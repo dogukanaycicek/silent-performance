@@ -12,10 +12,12 @@ const RAMP_DOWN_RPM_PER_S: f32 = 100.0;
 /// The target must stay lower for this long before the fans start slowing down.
 const DOWN_HOLD_S: u32 = 8;
 /// The level is repeated this often: well within the BIOS's ~120 s manual-level timeout, and soon
-/// enough to end a change made by other software. OMEN Gaming Hub put the fans on BIOS automatic
-/// for about 50 s when a game started; the fan levels read back from the BIOS jitter too much to
-/// detect that reliably, so a short repeat (as OmenCore does) keeps any such change under 15 s.
-const RESEND_S: u32 = 15;
+/// enough to end a change made by other software. OMEN Gaming Hub hands the fans to BIOS automatic
+/// control during games, and the BIOS then runs them up to ~5400 rpm; the fans need about 6 s to
+/// speed up, so a 2 s repeat takes them back before they have gained much speed. The fan levels
+/// read back from the BIOS jitter too much to detect the change itself. The cost is one BIOS call
+/// every 2 s (showing the fan speeds takes two every second).
+const RESEND_S: u32 = 2;
 
 const EMERGENCY_CPU_C: f32 = 100.0;
 const EMERGENCY_GPU_C: f32 = 86.0;
@@ -63,6 +65,11 @@ pub fn curve_rpm(profile: &FanProfile, temp_c: f32) -> u32 {
 impl FanController {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Sends the level again at the next tick, for when other software may have changed the fans.
+    pub fn resend_now(&mut self) {
+        self.since_send_s = RESEND_S;
     }
 
     pub fn in_emergency(&self) -> bool {

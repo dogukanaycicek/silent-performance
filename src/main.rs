@@ -167,6 +167,10 @@ fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) 
     window.set_perf_gpu_boost(performance.gpu_boost);
     window.set_perf_gpu_target(performance.gpu_target_c as f32);
     window.set_perf_gpu_clock(performance.gpu_clock_limit_mhz as f32);
+    window.set_perf_gpu_core_offset(performance.gpu_core_offset_mhz as f32);
+    window.set_perf_gpu_memory_offset(performance.gpu_memory_offset_mhz as f32);
+    window.set_perf_gpu_core_offset_saved(performance.gpu_core_offset_mhz as f32);
+    window.set_perf_gpu_memory_offset_saved(performance.gpu_memory_offset_mhz as f32);
 }
 
 /// Shows the active mode, its profiles and the active profile's settings.
@@ -257,6 +261,10 @@ fn update_ui(window: &AppWindow, snapshot: &Snapshot, history: &History) {
         window.set_memory_main(format!("{:.1} / {:.1} GB", memory.used_mb as f32 / 1024.0, memory.total_mb as f32 / 1024.0).into());
         window.set_memory_detail(trf("{}% RAM used", &[&(memory.used_mb * 100 / memory.total_mb)]).into());
     }
+
+    window.set_gpu_offset_problem(
+        snapshot.gpu_offset_error.as_ref().map(|e| trf("The GPU driver did not accept the clock offsets: {}", &[e])).unwrap_or_default().into(),
+    );
 
     let (status, warning) = status_text(snapshot.state);
     window.set_status_text(tr(status).into());
@@ -363,7 +371,19 @@ fn show_request_message() -> u32 {
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SilentPerformanceShowWindow")) })
 }
 
+/// Asks the running copy to quit the normal way (fans back to automatic, settings saved), for
+/// example before it is updated.
+fn quit_request_message() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("SilentPerformanceQuit")) })
+}
+
 unsafe extern "system" fn signal_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if message == quit_request_message() {
+        log::write("Quit requested");
+        let _ = slint::quit_event_loop();
+        return LRESULT(0);
+    }
     if message == show_request_message() {
         let handler = SHOW_HANDLER.with(|handler| handler.borrow().clone());
         if let Some(handler) = handler {
@@ -398,6 +418,7 @@ fn create_signal_window() {
             // Both copies run as administrator, but let the message through either way.
             Ok(hwnd) => {
                 let _ = ChangeWindowMessageFilterEx(hwnd, show_request_message(), MSGFLT_ALLOW, None);
+                let _ = ChangeWindowMessageFilterEx(hwnd, quit_request_message(), MSGFLT_ALLOW, None);
             }
             Err(e) => log::write(format!("Could not create the window for a second start: {e}")),
         }
@@ -432,7 +453,7 @@ fn conflict_text(snapshot: &Snapshot, running: &[system_check::Tool]) -> String 
             &[&snapshot.cpu_limit_overrides],
         ));
     }
-    if let Some((core, memory)) = snapshot.gpu_clock_offsets.filter(|&(core, memory)| core != 0 || memory != 0) {
+    if let Some((core, memory)) = snapshot.gpu_clock_offsets.filter(|&offsets| offsets != snapshot.gpu_offsets_applied) {
         parts.push(trf(
             "Another program has changed the GPU clocks (core {} MHz, memory {} MHz), so the temperature target and the clock limit may not work as set.",
             &[&format!("{core:+}"), &format!("{memory:+}")],
@@ -662,6 +683,15 @@ fn main() -> Result<(), slint::PlatformError> {
     if args.get(1).map(String::as_str) == Some(watchdog::ARG) {
         if let Some(pid) = args.get(2).and_then(|p| p.parse().ok()) {
             watchdog::run(pid);
+        }
+        return Ok(());
+    }
+    // Started by the quit task: ask the running copy to quit, then end.
+    if args.get(1).map(String::as_str) == Some(autostart::QUIT_ARG) {
+        unsafe {
+            if let Ok(signal) = FindWindowExW(Some(HWND_MESSAGE), None, SIGNAL_CLASS, PCWSTR::null()) {
+                let _ = PostMessageW(Some(signal), quit_request_message(), WPARAM(0), LPARAM(0));
+            }
         }
         return Ok(());
     }
@@ -1071,7 +1101,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let config = config.clone();
         let window_weak = window.as_weak();
         let send_config = send_config.clone();
-        move |mode, cpu_w, cpu_c, gpu_boost, gpu_target, gpu_clock| {
+        move |mode, cpu_w, cpu_c, gpu_boost, gpu_target, gpu_clock, core_offset, memory_offset| {
             let edited = PerformanceProfile {
                 bios_mode: BiosMode::from_index(mode),
                 cpu_power_w: cpu_w.round() as u32,
@@ -1079,11 +1109,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 gpu_boost,
                 gpu_target_c: gpu_target.round() as u32,
                 gpu_clock_limit_mhz: gpu_clock.round() as u32,
+                gpu_core_offset_mhz: core_offset.round() as i32,
+                gpu_memory_offset_mhz: memory_offset.round() as i32,
             };
             let active = config.borrow().active.clone();
             config.borrow_mut().update_performance(&active, edited);
             let sanitized = config.borrow().active_profile().performance;
             if let Some(window) = window_weak.upgrade() {
+                window.set_perf_gpu_core_offset_saved(sanitized.gpu_core_offset_mhz as f32);
+                window.set_perf_gpu_memory_offset_saved(sanitized.gpu_memory_offset_mhz as f32);
                 // Keep the GPU clock slider where the user left it unless it was outside the limits.
                 if sanitized.gpu_clock_limit_mhz.abs_diff(edited.gpu_clock_limit_mhz) > 25
                     || sanitized.cpu_power_w != edited.cpu_power_w

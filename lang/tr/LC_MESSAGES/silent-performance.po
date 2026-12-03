@@ -460,3 +460,24 @@ msgstr "Başka bir program ekran kartı saat hızlarını değiştirmiş (çekir
 
 msgid "Tuning software running now: {}."
 msgstr "Şu an çalışan ayar programı: {}."
+
+msgid "GPU overclock and undervolt"
+msgstr "Ekran kartı hız aşırtma ve voltaj düşürme"
+
+msgid "Core clock offset"
+msgstr "Çekirdek hızı ayarı"
+
+msgid "Memory clock offset"
+msgstr "Bellek hızı ayarı"
+
+msgid "Higher clocks give more FPS and more heat. Too high makes the game crash or shows wrong colors or dots. Raise them in small steps (core +15 MHz, memory +100 MHz), save, play for a while after each step, and go one step back at the first problem. Both return to 0 when the app closes."
+msgstr "Yüksek saat hızı daha fazla FPS ve daha fazla ısı demektir. Fazla yükseltilirse oyun çökebilir ya da ekranda yanlış renkler ve noktalar görünebilir. Değerler küçük adımlarla artırılıp kaydedilmeli, her adımdan sonra bir süre oynanmalı ve ilk sorunda bir adım geri gidilmeli (çekirdek +15 MHz, bellek +100 MHz). Uygulama kapanınca iki ayar da 0'a döner."
+
+msgid "Undo"
+msgstr "Geri al"
+
+msgid "Undervolt: set a clock limit above and raise the core clock offset. The GPU then reaches the limit at a lower voltage, so it runs cooler and quieter at the same speed. For example, a 1650 MHz limit with +150 MHz runs at 1650 MHz on the voltage normally used for 1500 MHz."
+msgstr "Voltaj düşürme: Yukarıdaki saat hızı sınırı ayarlanıp çekirdek hızı ayarı artırılır. Ekran kartı bu sınıra daha düşük voltajla ulaşır; aynı hızda daha serin ve sessiz çalışır. Örneğin 1650 MHz sınır ve +150 MHz ayarla kart, normalde 1500 MHz için kullandığı voltajla 1650 MHz'de çalışır."
+
+msgid "The GPU driver did not accept the clock offsets: {}"
+msgstr "Ekran kartı sürücüsü saat hızı ayarını kabul etmedi: {}"
