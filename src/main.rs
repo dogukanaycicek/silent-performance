@@ -35,7 +35,7 @@ use silent_performance::hotkeys::{self, Hotkey};
 use silent_performance::overlay::{self, Overlay, OverlayReading};
 use silent_performance::background::Relief;
 use silent_performance::i18n::{self, tr, trf};
-use silent_performance::{autostart, icon, log, power, system_check, tray as tray_icon, watchdog};
+use silent_performance::{autostart, cpu_clock, icon, log, power, system_check, tray as tray_icon, watchdog};
 
 thread_local! {
     /// Runs shortcut presses on the UI thread (the shortcut thread only sends the key over).
@@ -164,6 +164,14 @@ fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) 
     window.set_perf_bios_mode(performance.bios_mode.index());
     window.set_perf_cpu_w(performance.cpu_power_w as f32);
     window.set_perf_cpu_c(performance.cpu_temp_c as f32);
+    window.set_perf_cpu_turbo(performance.cpu_turbo);
+    // The slider's top means no limit (stored as 0).
+    let cpu_max = match cpu_clock::clock_range() {
+        Some(r) if performance.cpu_max_mhz == 0 || performance.cpu_max_mhz >= r.top_setting_mhz() => r.top_setting_mhz(),
+        Some(r) => performance.cpu_max_mhz.max(r.lowest_setting_mhz()),
+        None => 0,
+    };
+    window.set_perf_cpu_max(cpu_max as f32);
     window.set_perf_gpu_boost(performance.gpu_boost);
     window.set_perf_gpu_target(performance.gpu_target_c as f32);
     window.set_perf_gpu_clock(performance.gpu_clock_limit_mhz as f32);
@@ -772,6 +780,12 @@ fn main() -> Result<(), slint::PlatformError> {
     window.set_needs_admin(!is_admin);
     window.set_fan_control(config.borrow().fan_control);
     window.set_start_with_windows(config.borrow().start_with_windows);
+    if let Some(range) = cpu_clock::clock_range() {
+        window.set_cpu_base_mhz(range.base_mhz as f32);
+        window.set_cpu_max_mhz(range.max_mhz as f32);
+        window.set_cpu_lowest_mhz(range.lowest_setting_mhz() as f32);
+        window.set_cpu_top_mhz(range.top_setting_mhz() as f32);
+    }
     show_profile(&window, &tray, &menu, &config.borrow());
     show_overlay_settings(&window, &config.borrow());
 
@@ -1101,11 +1115,19 @@ fn main() -> Result<(), slint::PlatformError> {
         let config = config.clone();
         let window_weak = window.as_weak();
         let send_config = send_config.clone();
-        move |mode, cpu_w, cpu_c, gpu_boost, gpu_target, gpu_clock, core_offset, memory_offset| {
+        move |mode, cpu_w, cpu_c, cpu_turbo, cpu_max, gpu_boost, gpu_target, gpu_clock, core_offset, memory_offset| {
+            // The slider's top (or no known range) means no limit, stored as 0.
+            let cpu_max_mhz = (cpu_max / 100.0).round() as u32 * 100;
+            let cpu_max_mhz = match cpu_clock::clock_range() {
+                Some(r) if cpu_max_mhz < r.top_setting_mhz() => cpu_max_mhz,
+                _ => 0,
+            };
             let edited = PerformanceProfile {
                 bios_mode: BiosMode::from_index(mode),
                 cpu_power_w: cpu_w.round() as u32,
                 cpu_temp_c: cpu_c.round() as u32,
+                cpu_turbo,
+                cpu_max_mhz,
                 gpu_boost,
                 gpu_target_c: gpu_target.round() as u32,
                 gpu_clock_limit_mhz: gpu_clock.round() as u32,

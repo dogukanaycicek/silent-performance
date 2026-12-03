@@ -481,3 +481,12 @@ msgstr "Voltaj düşürme: Yukarıdaki saat hızı sınırı ayarlanıp çekirde
 
 msgid "The GPU driver did not accept the clock offsets: {}"
 msgstr "Ekran kartı sürücüsü saat hızı ayarını kabul etmedi: {}"
+
+msgid "Turbo (above the base clock)"
+msgstr "Turbo (taban hızın üstü)"
+
+msgid "Highest clock"
+msgstr "En yüksek hız"
+
+msgid "Turbo lets the CPU run above its base clock of {} MHz, up to {} MHz (as the CPU reports them). With turbo off, or a lower highest clock, the CPU runs cooler and somewhat slower."
+msgstr "Turbo, işlemcinin {} MHz taban hızının üstüne, {} MHz'e kadar çıkmasını sağlar (değerleri işlemci bildirir). Turbo kapalıyken ya da en yüksek hız düşürülünce işlemci daha serin ve biraz daha yavaş çalışır."

@@ -22,6 +22,7 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 - Separate profile choice on the charger and on battery
 - Fan curves that keep the BIOS from taking the fans back, with an emergency full-speed mode
 - CPU temperature and power limits, re-applied when other software overwrites them
+- CPU turbo on/off and a highest CPU clock per profile, offered within the range the CPU itself reports; set through the Windows power plan, whose own values come back when the app ends
 - GPU power level (80 W / 100 W) and a soft temperature target (70–85 °C): fans first, then small clock reductions
 - GPU overclocking and undervolting per profile: a core clock limit plus core and memory clock offsets, saved with their own button; set again by itself if the graphics driver restarts after a crash
 - Game detection: games in Steam, Epic, GOG and Xbox app folders switch to their profile when they start and back when they close; the profile picked during a game is remembered for it
@@ -43,7 +44,7 @@ It replaces OMEN Gaming Hub with one small program for fan control, temperature 
 
 ## Safety
 
-- If the app stops or crashes, fans return to BIOS automatic control and the GPU clock limit and offsets are removed.
+- If the app stops or crashes, fans return to BIOS automatic control, the GPU clock limit and offsets are removed, and the power plan's own CPU turbo and clock values are put back.
 - All user-adjustable limits have hard caps.
 
 ## Disclaimer

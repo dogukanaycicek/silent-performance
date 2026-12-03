@@ -6,6 +6,7 @@ pub mod autostart;
 pub mod background;
 pub mod config;
 pub mod controller;
+pub mod cpu_clock;
 pub mod fan;
 pub mod fps;
 pub mod games;
