@@ -55,6 +55,21 @@ component Hint inherits Text {
     opacity: 0.75;
 }
 
+// Fans and Performance tabs on a computer the app does not support.
+component NotSupportedNote inherits VerticalLayout {
+    padding-top: 8px;
+    Panel {
+        VerticalLayout {
+            padding: 12px;
+            Text {
+                text: @tr("These settings are only available on supported computers, so that the app cannot harm hardware it was not tested on. Temperatures, fan speeds and the overlay still work.");
+                wrap: word-wrap; color: Palette.foreground;
+            }
+        }
+    }
+    Rectangle { }
+}
+
 component ProfileActions inherits HorizontalLayout {
     in property <bool> builtin;
     callback reset();
@@ -115,7 +130,7 @@ export component AppWindow inherits Window {
     min-width: 440px;
     background: Palette.background;
 
-    in property <image> app-icon;
+    in property <image> app-icon: @image-url("../assets/icon-64.png");
     in property <string> cpu-temp: "--";
     in property <string> cpu-detail;
     in property <string> cpu-detail2;
@@ -129,6 +144,9 @@ export component AppWindow inherits Window {
     in property <string> status-text;
     in property <bool> status-warning;
     in property <bool> needs-admin;
+    // False on a computer the app does not support: readings only, no settings to change.
+    in property <bool> control-supported: true;
+    in property <string> device-name;
     in property <string> cpu-path;
     in property <string> gpu-path;
     out property <length> chart-width: chart.width;
@@ -278,6 +296,20 @@ export component AppWindow inherits Window {
             }
         }
 
+        if !root.control-supported: Rectangle {
+            border-radius: 10px;
+            background: Palette.alternate-background;
+            border-width: 1px;
+            border-color: #d97706;
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: @tr("This computer ({}) is not supported. The app only shows readings: it does not change fan, CPU or GPU settings.", root.device-name);
+                    wrap: word-wrap; vertical-alignment: center; color: Palette.foreground; horizontal-stretch: 1;
+                }
+            }
+        }
+
         if root.conflicts != "" && !root.conflicts-hidden: Rectangle {
             border-radius: 10px;
             background: Palette.alternate-background;
@@ -295,14 +327,14 @@ export component AppWindow inherits Window {
         }
 
         // Mode, then the profiles inside it.
-        HorizontalLayout {
+        if root.control-supported: HorizontalLayout {
             spacing: 8px;
             Button { text: @tr("Quiet"); primary: root.active-mode == 0; clicked => { root.adding-profile = false; root.mode-selected(0); } }
             Button { text: @tr("Balanced"); primary: root.active-mode == 1; clicked => { root.adding-profile = false; root.mode-selected(1); } }
             Button { text: @tr("Game"); primary: root.active-mode == 2; clicked => { root.adding-profile = false; root.mode-selected(2); } }
             Button { text: @tr("Max"); primary: root.active-mode == 3; clicked => { root.adding-profile = false; root.mode-selected(3); } }
         }
-        if !root.adding-profile: HorizontalLayout {
+        if root.control-supported && !root.adding-profile: HorizontalLayout {
             spacing: 6px;
             for profile in root.mode-profiles: Button {
                 text: profile.name;
@@ -312,7 +344,7 @@ export component AppWindow inherits Window {
             Rectangle { }
             Button { text: @tr("+ New profile"); clicked => { root.adding-profile = true; } }
         }
-        if root.adding-profile: HorizontalLayout {
+        if root.control-supported && root.adding-profile: HorizontalLayout {
             spacing: 6px;
             new-name := LineEdit {
                 placeholder-text: @tr("Name for a copy of \"{}\"", root.active-profile-name);
@@ -377,7 +409,8 @@ export component AppWindow inherits Window {
 
             Tab {
                 title: @tr("Fans");
-                VerticalLayout {
+                if !root.control-supported: NotSupportedNote { }
+                if root.control-supported: VerticalLayout {
                     padding-top: 8px;
                     spacing: 8px;
                     Panel {
@@ -441,7 +474,8 @@ export component AppWindow inherits Window {
 
             Tab {
                 title: @tr("Performance");
-                ScrollView {
+                if !root.control-supported: NotSupportedNote { }
+                if root.control-supported: ScrollView {
                     content-width: self.visible-width;
                     content-height: performance-page.preferred-height;
                     performance-page := VerticalLayout {
@@ -598,7 +632,7 @@ export component AppWindow inherits Window {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
                                 }
-                                if !game.not-a-game: ComboBox {
+                                if root.control-supported && !game.not-a-game: ComboBox {
                                     width: 190px;
                                     model: root.game-profile-choices;
                                     current-index: game.profile-index;
@@ -876,6 +910,7 @@ export component QuickMenu inherits Window {
     in property <string> active-profile-name;
     in property <string> subtitle;
     in property <string> close-hint;
+    in property <bool> control-supported: true;
 
     in property <string> cpu-value: "--";
     in property <string> cpu-detail;
@@ -930,19 +965,19 @@ export component QuickMenu inherits Window {
                 VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 1;
-                    Text { text: root.active-profile-name; font-size: 16px; font-weight: 600; color: Palette.foreground; overflow: elide; }
+                    Text { text: root.control-supported ? root.active-profile-name : "Silent Performance"; font-size: 16px; font-weight: 600; color: Palette.foreground; overflow: elide; }
                     Text { text: root.subtitle; font-size: 11px; color: Palette.foreground; opacity: 0.7; overflow: elide; }
                 }
                 Button { text: @tr("Close"); clicked => { root.dismiss(); } }
             }
-            HorizontalLayout {
+            if root.control-supported: HorizontalLayout {
                 spacing: 6px;
                 Button { text: @tr("Quiet"); primary: root.active-mode == 0; clicked => { root.mode-selected(0); } }
                 Button { text: @tr("Balanced"); primary: root.active-mode == 1; clicked => { root.mode-selected(1); } }
                 Button { text: @tr("Game"); primary: root.active-mode == 2; clicked => { root.mode-selected(2); } }
                 Button { text: @tr("Max"); primary: root.active-mode == 3; clicked => { root.mode-selected(3); } }
             }
-            HorizontalLayout {
+            if root.control-supported: HorizontalLayout {
                 spacing: 6px;
                 for profile in root.mode-profiles: Button {
                     text: profile.name;
@@ -997,10 +1032,11 @@ export component QuickMenu inherits Window {
 }
 
 export component AppTray inherits SystemTrayIcon {
-    in property <image> tray-icon;
+    in property <image> tray-icon: @image-url("../assets/icon-32.png");
     in property <string> tray-tooltip: "Silent Performance";
     in property <int> active-mode: 1;
     in property <bool> overlay-on;
+    in property <bool> control-supported: true;
     icon: root.tray-icon;
     tooltip: root.tray-tooltip;
 
@@ -1013,11 +1049,11 @@ export component AppTray inherits SystemTrayIcon {
 
     Menu {
         MenuItem { title: @tr("Open"); activated => { root.show-window(); } }
-        MenuSeparator { }
-        MenuItem { title: (root.active-mode == 0 ? "● " : "    ") + @tr("Quiet"); activated => { root.select-mode(0); } }
-        MenuItem { title: (root.active-mode == 1 ? "● " : "    ") + @tr("Balanced"); activated => { root.select-mode(1); } }
-        MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + @tr("Game"); activated => { root.select-mode(2); } }
-        MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + @tr("Max"); activated => { root.select-mode(3); } }
+        if root.control-supported: MenuSeparator { }
+        if root.control-supported: MenuItem { title: (root.active-mode == 0 ? "● " : "    ") + @tr("Quiet"); activated => { root.select-mode(0); } }
+        if root.control-supported: MenuItem { title: (root.active-mode == 1 ? "● " : "    ") + @tr("Balanced"); activated => { root.select-mode(1); } }
+        if root.control-supported: MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + @tr("Game"); activated => { root.select-mode(2); } }
+        if root.control-supported: MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + @tr("Max"); activated => { root.select-mode(3); } }
         MenuSeparator { }
         MenuItem { title: (root.overlay-on ? "✓ " : "    ") + @tr("Overlay (Ctrl+Shift+O)"); activated => { root.toggle-overlay(); } }
         MenuSeparator { }

@@ -36,6 +36,10 @@ const CMD_GPU_MODES_SET: u32 = 0x22;
 const CMD_MAX_FAN_SET: u32 = 0x27;
 const CMD_FAN_LEVEL_SET: u32 = 0x2E;
 
+/// Commands that only read: fan count, fan speed, GPU modes, temperature, max fan state, system
+/// design data and fan levels. On a computer that is not supported only these are sent.
+const READ_COMMANDS: [u32; 7] = [0x10, CMD_FAN_SPEED, CMD_GPU_MODES_GET, 0x23, 0x26, 0x28, 0x2D];
+
 /// Thermal policy v1 mode values (board 88D1 reports policy version 1).
 pub const THERMAL_MODE_BALANCED: u8 = 0x30;
 pub const THERMAL_MODE_PERFORMANCE: u8 = 0x31;
@@ -117,8 +121,12 @@ impl HpBios {
         }
     }
 
-    /// Sends one BIOS command. `out_size` selects the method (0, 4, 128, 1024 or 4096).
+    /// Sends one BIOS command. `out_size` selects the method (0, 4, 128, 1024 or 4096). On a
+    /// computer that is not supported, only commands that read are sent.
     pub fn call(&self, command_type: u32, input: &[u8], out_size: u32) -> Result<BiosResponse> {
+        if !READ_COMMANDS.contains(&command_type) && !crate::device::control_supported() {
+            return Err(fail(crate::device::NOT_SUPPORTED));
+        }
         let method = match out_size {
             0 | 4 | 128 | 1024 | 4096 => BSTR::from(format!("hpqBIOSInt{out_size}")),
             _ => return Err(fail("unsupported BIOS output size")),

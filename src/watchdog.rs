@@ -24,8 +24,12 @@ pub fn spawn() -> std::io::Result<Child> {
         .spawn()
 }
 
-/// Watchdog entry point: waits for `parent_pid` to exit, then restores automatic fans.
+/// Watchdog entry point: waits for `parent_pid` to exit, then restores automatic fans. On a
+/// computer that is not supported the app changes nothing, so there is nothing to undo.
 pub fn run(parent_pid: u32) {
+    if !crate::device::control_supported() {
+        return;
+    }
     unsafe {
         let Ok(parent) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) else {
             log::write(format!("Watchdog: could not watch process {parent_pid}"));

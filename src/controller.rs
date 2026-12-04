@@ -38,6 +38,8 @@ pub enum ControlState {
     NoAccess,
     /// The HP BIOS interface could not be opened.
     Unavailable,
+    /// This computer is not supported: readings only, nothing is changed.
+    Unsupported,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -301,6 +303,20 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
     } else {
         None
     };
+    let supported = crate::device::control_supported();
+    if !supported {
+        let device = crate::device::this();
+        log::write(if device.supported() {
+            format!("{} is set: readings only, no settings are changed", crate::device::MONITOR_ONLY_ENV)
+        } else {
+            format!(
+                "This computer is not supported ({}, board {} {}): readings only, no settings are changed",
+                device.display_name(),
+                device.manufacturer,
+                device.board
+            )
+        });
+    }
     let sensors = Sensors::open();
     let ryzen = if is_admin {
         match RyzenSmu::open() {
@@ -316,11 +332,15 @@ fn run(mut config: Config, is_admin: bool, shared: Arc<Mutex<Snapshot>>, command
     {
         let guard = FanGuard { bios: bios.as_ref(), engaged: Cell::new(false) };
         // Offsets left set by a crash are reset with the first profile applied.
-        let clock_guard =
-            ClockGuard { sensors: &sensors, limited: Cell::new(false), offsets_set: Cell::new(crate::sensors::gpu_offsets_marked()) };
-        let _cpu_clock_guard = is_admin.then_some(CpuClockGuard);
+        let control = is_admin && supported;
+        let clock_guard = ClockGuard {
+            sensors: &sensors,
+            limited: Cell::new(false),
+            offsets_set: Cell::new(control && crate::sensors::gpu_offsets_marked()),
+        };
+        let _cpu_clock_guard = control.then_some(CpuClockGuard);
         let hardware = Hardware { bios: bios.as_ref(), ryzen: ryzen.as_ref(), sensors: &sensors };
-        work_loop(&mut config, is_admin, &hardware, &guard, &clock_guard, &shared, &commands);
+        work_loop(&mut config, is_admin, supported, &hardware, &guard, &clock_guard, &shared, &commands);
         // The guards drop here (also during a panic): automatic fans, no GPU clock limit, the
         // power plan's own CPU turbo and clock values.
     }
@@ -336,9 +356,11 @@ struct Hardware<'a> {
     sensors: &'a Sensors,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn work_loop(
     config: &mut Config,
     is_admin: bool,
+    supported: bool,
     hardware: &Hardware,
     guard: &FanGuard,
     clock_guard: &ClockGuard,
@@ -346,6 +368,8 @@ fn work_loop(
     commands: &Receiver<Command>,
 ) {
     let Hardware { bios, ryzen, sensors } = *hardware;
+    // Settings are written only with administrator rights on a supported computer.
+    let control = is_admin && supported;
     let mut fan = FanController::default();
     let mut boost = FanBoost::default();
     let mut gpu_limiter = GpuLimiter::default();
@@ -417,11 +441,11 @@ fn work_loop(
         // Performance settings of the active profile: applied when they change, and the CPU
         // limits are re-applied if something else (HP's own software) overwrites them.
         let performance = config.active_profile().performance;
-        if is_admin && applied_performance != Some(performance) {
+        if control && applied_performance != Some(performance) {
             apply_performance(bios, ryzen, &performance);
             applied_performance = Some(performance);
             last_apply = Some(Instant::now());
-        } else if let (Some(r), Some(table)) = (ryzen, cpu_power.as_ref()) {
+        } else if let (true, Some(r), Some(table)) = (control, ryzen, cpu_power.as_ref()) {
             if cpu_limits_drifted(table, &performance) {
                 apply_cpu_limits(r, &performance);
                 // HP's software hands the fans to the BIOS at the same moments: take them back now.
@@ -443,7 +467,7 @@ fn work_loop(
                 }
             }
         }
-        if is_admin && last_clock_check.elapsed().as_secs() >= CPU_CLOCK_CHECK_EVERY_S {
+        if control && last_clock_check.elapsed().as_secs() >= CPU_CLOCK_CHECK_EVERY_S {
             last_clock_check = Instant::now();
             let clock = clock_setting(&performance);
             if cpu_clock::drifted(clock) {
@@ -464,7 +488,7 @@ fn work_loop(
         // some), and again after the GPU slept.
         if awake_gpu.is_none() {
             applied_offsets = None;
-        } else if is_admin {
+        } else if control {
             let wanted = performance.gpu_offsets();
             let refused = offset_error.as_ref().is_some_and(|(offsets, _)| *offsets == wanted);
             let needed = wanted != (0, 0) || clock_guard.offsets_set.get();
@@ -497,7 +521,7 @@ fn work_loop(
 
         // GPU temperature target and fixed clock limit.
         let mut gpu_clock_limit = None;
-        if let (true, Some(g)) = (is_admin, awake_gpu) {
+        if let (true, Some(g)) = (control, awake_gpu) {
             let limit = gpu_limiter.tick(g.temp_c, performance.gpu_target_c, performance.gpu_clock_limit(), g.clock_mhz);
             if applied_clock_limit != Some(limit) {
                 if let Err(e) = sensors.set_gpu_clock_limit(limit) {
@@ -519,6 +543,7 @@ fn work_loop(
         }
 
         let state = match bios {
+            _ if !supported => ControlState::Unsupported,
             None if !is_admin => ControlState::NoAccess,
             None => ControlState::Unavailable,
             Some(_) if !config.fan_control => {
