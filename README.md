@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/icon.svg" width="96" alt=""></p>
 
-# Silent Performance by day
+# Silent Performance for OMEN by day
 
 A lightweight Windows tray app that turns a gaming laptop into a quiet, cool and stable machine with minimal performance loss.
 
