@@ -490,3 +490,15 @@ msgstr "En yüksek hız"
 
 msgid "Turbo lets the CPU run above its base clock of {} MHz, up to {} MHz (as the CPU reports them). With turbo off, or a lower highest clock, the CPU runs cooler and somewhat slower."
 msgstr "Turbo, işlemcinin {} MHz taban hızının üstüne, {} MHz'e kadar çıkmasını sağlar (değerleri işlemci bildirir). Turbo kapalıyken ya da en yüksek hız düşürülünce işlemci daha serin ve biraz daha yavaş çalışır."
+
+msgid "Monitoring only: device not supported"
+msgstr "Yalnızca izleme: cihaz desteklenmiyor"
+
+msgid "unknown model"
+msgstr "bilinmeyen model"
+
+msgid "This computer ({}) is not supported. The app only shows readings: it does not change fan, CPU or GPU settings."
+msgstr "Bu bilgisayar ({}) desteklenmiyor. Program yalnızca değerleri gösterir: fan, işlemci ve ekran kartı ayarlarını değiştirmez."
+
+msgid "These settings are only available on supported computers, so that the app cannot harm hardware it was not tested on. Temperatures, fan speeds and the overlay still work."
+msgstr "Bu ayarlar yalnızca desteklenen bilgisayarlarda açılır; böylece program denenmediği donanıma zarar veremez. Sıcaklıklar, fan hızları ve ekran göstergesi çalışmaya devam eder."

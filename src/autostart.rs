@@ -6,14 +6,22 @@
 //! - `STARTUP_TASK` runs at logon with `--tray` while "Start with Windows" is on.
 //! - `QUIT_TASK` runs a second copy with `--quit`, which asks the running one to quit the normal
 //!   way (for updates). A program without administrator rights cannot signal the app itself.
+//!
 //! They are (re)created while the app runs elevated, so they always point at the current exe.
+//! The installer creates them right away with `REGISTER_ARG`, and its uninstaller removes them
+//! with `UNINSTALL_ARG`.
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -25,6 +33,8 @@ pub const STARTUP_TASK: &str = "Silent Performance (startup)";
 pub const TRAY_ARG: &str = "--tray";
 pub const QUIT_TASK: &str = "Silent Performance (quit)";
 pub const QUIT_ARG: &str = "--quit";
+pub const REGISTER_ARG: &str = "--register";
+pub const UNINSTALL_ARG: &str = "--uninstall";
 
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;")
@@ -135,6 +145,66 @@ pub fn install_launcher() -> Result<(), String> {
     let result = create_shortcut(&exe).map_err(|e| format!("Start menu shortcut: {e}"));
     unsafe { CoUninitialize() };
     result
+}
+
+/// Removes what the app set up outside its install folder: its three tasks and the Start menu
+/// shortcut. The uninstaller runs it (`UNINSTALL_ARG`). Needs administrator rights.
+pub fn uninstall() -> Result<(), String> {
+    let mut problems = Vec::new();
+    for task in [LAUNCH_TASK, STARTUP_TASK, QUIT_TASK] {
+        // Deleting a task that does not exist fails, so success is checked afterwards.
+        let _ = schtasks(&["/Delete", "/TN", task, "/F"]);
+        if schtasks(&["/Query", "/TN", task]).is_ok() {
+            problems.push(format!("task \"{task}\" is still there"));
+        }
+    }
+    if let Some(path) = start_menu_shortcut()
+        && path.exists()
+        && let Err(e) = std::fs::remove_file(&path)
+    {
+        problems.push(format!("Start menu shortcut: {e}"));
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
+}
+
+/// Process ids of other running copies of this program (the app and its watchdog).
+fn other_copies() -> Vec<u32> {
+    let Some(own_name) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()))
+    else {
+        return Vec::new();
+    };
+    let own_pid = std::process::id();
+    let mut found = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return found };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
+        while more {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+            if name == own_name && entry.th32ProcessID != own_pid {
+                found.push(entry.th32ProcessID);
+            }
+            more = Process32NextW(snapshot, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
+/// Waits up to `timeout` until no other copy of this program runs; true when none is left.
+/// After a quit request the app hands the fans back and ends, then its watchdog does the same.
+pub fn wait_for_other_copies(timeout: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if other_copies().is_empty() {
+            return true;
+        }
+        if start.elapsed() >= timeout {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// Turns starting with Windows on or off. Needs administrator rights.

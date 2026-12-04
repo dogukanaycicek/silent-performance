@@ -226,6 +226,9 @@ impl Sensors {
     /// see [`mark_gpu_offsets`], so the watchdog can reset them after a crash).
     /// They apply to the full-speed state (P0) that games run in.
     pub fn set_gpu_clock_offsets(&self, core: i32, memory: i32) -> Result<(), String> {
+        if !crate::device::control_supported() {
+            return Err(crate::device::NOT_SUPPORTED.into());
+        }
         let nvml = self.nvml.borrow();
         let nvml = nvml.as_ref().ok_or("NVIDIA driver not available")?;
         let mut device = self.check(nvml.device_by_index(0)).map_err(|e| e.to_string())?;
@@ -246,6 +249,9 @@ impl Sensors {
     /// Limits the GPU core clock (`Some(MHz)`) or removes the limit (`None`). Needs administrator
     /// rights. The limit stays until removed or the driver restarts, so callers must clean up.
     pub fn set_gpu_clock_limit(&self, limit_mhz: Option<u32>) -> Result<(), String> {
+        if !crate::device::control_supported() {
+            return Err(crate::device::NOT_SUPPORTED.into());
+        }
         let nvml = self.nvml.borrow();
         let nvml = nvml.as_ref().ok_or("NVIDIA driver not available")?;
         let mut device = self.check(nvml.device_by_index(0)).map_err(|e| e.to_string())?;

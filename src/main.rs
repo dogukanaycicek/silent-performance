@@ -35,7 +35,7 @@ use silent_performance::hotkeys::{self, Hotkey};
 use silent_performance::overlay::{self, Overlay, OverlayReading};
 use silent_performance::background::Relief;
 use silent_performance::i18n::{self, tr, trf};
-use silent_performance::{autostart, cpu_clock, icon, log, power, system_check, tray as tray_icon, watchdog};
+use silent_performance::{autostart, cpu_clock, device, log, power, system_check, tray as tray_icon, watchdog};
 
 thread_local! {
     /// Runs shortcut presses on the UI thread (the shortcut thread only sends the key over).
@@ -132,6 +132,7 @@ fn status_text(state: ControlState) -> (&'static str, bool) {
         ControlState::Paused => ("BIOS automatic fans", false),
         ControlState::NoAccess => ("Monitoring only", true),
         ControlState::Unavailable => ("HP BIOS interface not found", true),
+        ControlState::Unsupported => ("Monitoring only: device not supported", true),
     }
 }
 
@@ -694,14 +695,48 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         return Ok(());
     }
-    // Started by the quit task: ask the running copy to quit, then end.
-    if args.get(1).map(String::as_str) == Some(autostart::QUIT_ARG) {
+    // Asks the running copy to quit the normal way and waits until it (and its watchdog) ended,
+    // so the fans are back on automatic and the program file can be replaced right after.
+    let quit_running_copy = || {
         unsafe {
             if let Ok(signal) = FindWindowExW(Some(HWND_MESSAGE), None, SIGNAL_CLASS, PCWSTR::null()) {
                 let _ = PostMessageW(Some(signal), quit_request_message(), WPARAM(0), LPARAM(0));
             }
         }
-        return Ok(());
+        autostart::wait_for_other_copies(Duration::from_secs(20))
+    };
+    match args.get(1).map(String::as_str) {
+        // Started by the quit task, and by the installer before an update.
+        Some(autostart::QUIT_ARG) => {
+            quit_running_copy();
+            return Ok(());
+        }
+        // Run by the installer: the no-UAC launch task, the Start menu shortcut and the startup task.
+        Some(autostart::REGISTER_ARG) => {
+            if let Err(e) = autostart::install_launcher() {
+                log::write(format!("Could not install the launcher: {e}"));
+            }
+            if let Err(e) = autostart::set_start_with_windows(Config::load().start_with_windows) {
+                log::write(format!("Could not update start with Windows: {e}"));
+            }
+            return Ok(());
+        }
+        // Run by the uninstaller: quit, then remove the tasks and the shortcut. Settings and the
+        // log stay unless the uninstaller is told to delete them.
+        Some(autostart::UNINSTALL_ARG) => {
+            if !quit_running_copy() {
+                log::write("Uninstall: the app did not quit within 20 s");
+            }
+            if let Err(e) = cpu_clock::restore() {
+                log::write(format!("Uninstall: could not put back the CPU turbo and clock settings: {e}"));
+            }
+            match autostart::uninstall() {
+                Ok(()) => log::write("Uninstalled: tasks and Start menu shortcut removed"),
+                Err(e) => log::write(format!("Uninstall: {e}")),
+            }
+            return Ok(());
+        }
+        _ => {}
     }
 
     // The software renderer keeps memory low; this UI does not need a GPU renderer.
@@ -732,6 +767,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let is_admin = unsafe { IsUserAnAdmin().as_bool() };
     let config = Rc::new(RefCell::new(Config::load()));
     log::write(format!("Started (administrator: {is_admin})"));
+    // Fans, BIOS, CPU and GPU settings are changed only on the boards they were verified on.
+    let supported = device::control_supported();
 
     // Start with the profile last chosen for the current power source.
     let on_battery = Rc::new(Cell::new(power::power_source().map(|p| p.on_battery)));
@@ -742,7 +779,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // The watchdog restores automatic fans even if this process crashes or is killed.
     let start_watchdog = move || -> Option<std::process::Child> {
-        if !is_admin {
+        if !is_admin || !supported {
             return None;
         }
         watchdog::spawn().map_err(|e| log::write(format!("Could not start the watchdog: {e}"))).ok()
@@ -768,16 +805,20 @@ fn main() -> Result<(), slint::PlatformError> {
     let window = AppWindow::new()?;
     let menu = QuickMenu::new()?;
     // Slint creates the tray icon the first time it runs its pending updates (creating a window
-    // does that) and never tries again, so the tray needs its image before anything else happens.
+    // does that) and never tries again, so the tray's image is built into app.slint.
     let tray = AppTray::new()?;
-    tray.set_tray_icon(icon::app_icon(32));
     // Interface language: Slint's bundled translations for app.slint, i18n for texts built here.
     let _ = slint::select_bundled_translation(i18n::set(config.borrow().language));
     window.set_language_index(config.borrow().language.index());
     window.set_mpo_off(system_check::mpo_disabled());
     window.set_background_relief(config.borrow().background_relief);
-    window.set_app_icon(icon::app_icon(64));
-    window.set_needs_admin(!is_admin);
+    // On a computer that is not supported, administrator rights would change nothing.
+    window.set_needs_admin(!is_admin && supported);
+    window.set_control_supported(supported);
+    let device_name = device::this().display_name();
+    window.set_device_name(if device_name.is_empty() { tr("unknown model") } else { device_name }.into());
+    menu.set_control_supported(supported);
+    tray.set_control_supported(supported);
     window.set_fan_control(config.borrow().fan_control);
     window.set_start_with_windows(config.borrow().start_with_windows);
     if let Some(range) = cpu_clock::clock_range() {
@@ -853,6 +894,10 @@ fn main() -> Result<(), slint::PlatformError> {
         let refresh_games = refresh_games.clone();
         let send_config = send_config.clone();
         Rc::new(move |id: String| {
+            // Profiles change nothing on a computer that is not supported, so they are not offered.
+            if !supported {
+                return;
+            }
             match session.borrow().as_ref() {
                 Some(game) => {
                     let mut config = config.borrow_mut();
@@ -884,8 +929,11 @@ fn main() -> Result<(), slint::PlatformError> {
                     let Some(game) = game else { return };
                     let previous = config.borrow().active.clone();
                     let Some(target) = config.borrow().profile_for_game(&game.path) else { return };
-                    config.borrow_mut().activate(&target, false);
-                    log::write(format!("Game started: {}, switching to {target}", game.name));
+                    // Profiles change nothing on a computer that is not supported.
+                    if supported {
+                        config.borrow_mut().activate(&target, false);
+                        log::write(format!("Game started: {}, switching to {target}", game.name));
+                    }
                     *session.borrow_mut() = Some(GameSession { path: game.path, name: game.name, previous });
                 }
                 GameEvent::Ended(_) => {

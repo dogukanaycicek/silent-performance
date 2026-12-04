@@ -256,10 +256,14 @@ fn write_plan(scheme: &GUID, values: PlanValues, active: &GUID) -> Result<(), St
 }
 
 /// Sets `setting` on the active power plan. For the CPU's own behaviour the values found before
-/// are put back instead (nothing is written if the app never changed them).
+/// are put back instead (nothing is written if the app never changed them). Refused on a computer
+/// that is not supported; [`restore`] still runs there, since it only undoes the app's own change.
 pub fn apply(setting: ClockSetting) -> Result<(), String> {
     if setting == ClockSetting::STOCK {
         return restore();
+    }
+    if !crate::device::control_supported() {
+        return Err(crate::device::NOT_SUPPORTED.into());
     }
     let scheme = active_scheme()?;
     let mut saved = load_saved();

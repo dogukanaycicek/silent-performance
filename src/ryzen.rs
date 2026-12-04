@@ -105,8 +105,12 @@ impl RyzenSmu {
     }
 
     /// Sends one message to the MP1 mailbox and waits for the answer. The PCI lock is held for
-    /// the whole exchange so no other tool can interleave.
+    /// the whole exchange so no other tool can interleave. Refused on a computer that is not
+    /// supported: every limit the app sets goes through here.
     fn mp1_command(&self, message: u32, argument: u32) -> Result<(), String> {
+        if !crate::device::control_supported() {
+            return Err(crate::device::NOT_SUPPORTED.into());
+        }
         let _guard = PciGuard::acquire()?;
         let wait_response = || -> Result<u64, String> {
             for _ in 0..8192 {
