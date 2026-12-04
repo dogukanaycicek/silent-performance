@@ -1278,11 +1278,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    // Closing the window quits the app, like Quit in the tray menu.
-    window.window().on_close_requested(|| {
-        let _ = slint::quit_event_loop();
-        CloseRequestResponse::HideWindow
-    });
+    // Closing the window hides it to the tray like minimizing does; the app keeps running, and
+    // Quit in the tray menu ends it.
+    window.window().on_close_requested(|| CloseRequestResponse::HideWindow);
 
     // In-game overlay (Ctrl+Shift+O): click-through, redrawn once a second while shown.
     let overlay: Option<Rc<Overlay>> =
@@ -1627,6 +1625,12 @@ fn main() -> Result<(), slint::PlatformError> {
             let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
             let overlay_on = overlay.as_ref().is_some_and(|o| o.is_visible());
             let window_open = window_weak.upgrade().is_some_and(|w| w.window().is_visible());
+            // Slint creates the native window only once the event loop runs, so the minimize-to-tray
+            // hook set right after showing the window can miss it (when the app starts with its window
+            // open, for one). Setting it again on the same window changes nothing.
+            if window_open {
+                tray_icon::minimize_to_tray(w!("Silent Performance"));
+            }
             let (show_fps, show_latency) = {
                 let settings = &config.borrow().overlay_settings;
                 (settings.show_fps, settings.show_latency)
