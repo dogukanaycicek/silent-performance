@@ -220,6 +220,16 @@ export component AppWindow inherits Window {
     callback refresh-games();
     // Shortcuts another program already uses, if any.
     in property <string> shortcut-problem;
+    // Keyboard shortcuts as shown to the user, in the order overlay, quick menu, Quiet, Balanced,
+    // Game, Max ("" = none); the one being entered (-1 = none) and a note while it is entered.
+    in property <[string]> shortcut-texts: ["", "", "", "", "", ""];
+    in-out property <int> capturing-shortcut: -1;
+    in property <string> shortcut-capture-hint;
+    callback change-shortcut(int);
+    callback shortcut-key(int, string, bool, bool, bool, bool);
+    callback cancel-shortcut();
+    // The tab on screen (4 is Overlay: there the overlay also shows over this window).
+    in-out property <int> current-tab;
 
     // In-game overlay: on/off, where, how it looks and what it shows.
     in-out property <bool> overlay-on;
@@ -360,6 +370,7 @@ export component AppWindow inherits Window {
         }
 
         TabWidget {
+            current-index <=> root.current-tab;
             Tab {
                 title: @tr("Overview");
                 VerticalLayout {
@@ -664,11 +675,11 @@ export component AppWindow inherits Window {
                                 padding: 12px;
                                 spacing: 6px;
                                 Switch {
-                                    text: @tr("Show the overlay (Ctrl+Shift+O)");
+                                    text: @tr("Show the overlay") + (root.shortcut-texts[0] == "" ? "" : " (" + root.shortcut-texts[0] + ")");
                                     checked <=> root.overlay-on;
                                     toggled => { root.overlay-toggled(self.checked); }
                                 }
-                                Hint { text: @tr("A small readout over games in windowed and borderless mode (not exclusive full screen). Clicks go through it. Turn it on to see your changes right away."); }
+                                Hint { text: @tr("A small readout over the games in the Games tab, in windowed and borderless mode (not exclusive full screen). Clicks go through it. While this tab is open it also shows over this window, so changes show right away."); }
                                 if root.mpo-off: Hint {
                                     color: #e0a040;
                                     text: @tr("Multiplane overlay (MPO) is turned off in Windows on this PC, so any window over a game, this overlay included, costs some FPS and adds input lag. To turn it on, delete the value OverlayTestMode under HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm and restart the PC.");
@@ -814,8 +825,44 @@ export component AppWindow inherits Window {
                             padding: 12px;
                             spacing: 6px;
                             Text { text: @tr("Shortcuts (also while gaming)"); font-weight: 500; color: Palette.foreground; }
-                            Hint { text: @tr("Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."); }
-                            Hint { text: root.shortcut-problem; visible: root.shortcut-problem != ""; color: #e0a040; }
+                            // Mode shortcuts only where modes can be used.
+                            for name[index] in (root.control-supported
+                                ? [@tr("Overlay on/off"), @tr("Quick menu"), @tr("Quiet"), @tr("Balanced"), @tr("Game"), @tr("Max")]
+                                : [@tr("Overlay on/off"), @tr("Quick menu")]) : HorizontalLayout {
+                                spacing: 8px;
+                                Text { text: name; vertical-alignment: center; color: Palette.foreground; horizontal-stretch: 1; }
+                                Button {
+                                    width: 220px;
+                                    text: root.capturing-shortcut == index ? @tr("Press the new keys…")
+                                        : (root.shortcut-texts[index] == "" ? @tr("None") : root.shortcut-texts[index]);
+                                    clicked => {
+                                        root.change-shortcut(index);
+                                        shortcut-capture.focus();
+                                    }
+                                }
+                            }
+                            Hint {
+                                text: root.capturing-shortcut < 0 ? @tr("Click a shortcut to change it. The quick menu shows modes, profiles and graphs; Esc or its shortcut closes it.")
+                                    : (root.shortcut-capture-hint != "" ? root.shortcut-capture-hint
+                                        : @tr("Ctrl, Alt or Win with a key, or an F key alone. Esc cancels, Backspace removes the shortcut."));
+                            }
+                            if root.shortcut-problem != "": Hint { text: root.shortcut-problem; color: #e0a040; }
+                            // Takes the keys while a new shortcut is entered.
+                            shortcut-capture := FocusScope {
+                                height: 0px;
+                                key-pressed(event) => {
+                                    if root.capturing-shortcut < 0 {
+                                        return reject;
+                                    }
+                                    root.shortcut-key(root.capturing-shortcut, event.text, event.modifiers.control, event.modifiers.alt, event.modifiers.shift, event.modifiers.meta);
+                                    accept
+                                }
+                                focus-lost(reason) => {
+                                    if root.capturing-shortcut >= 0 {
+                                        root.cancel-shortcut();
+                                    }
+                                }
+                            }
                         }
                     }
                     }
@@ -894,7 +941,7 @@ component Graph inherits Rectangle {
     }
 }
 
-// Ctrl+Shift+M: modes, profiles, big readings and graphs over the game.
+// Quick menu (Ctrl+Shift+M by default): modes, profiles, big readings and graphs over the game.
 export component QuickMenu inherits Window {
     title: "Silent Performance menu";
     no-frame: true;
@@ -1036,6 +1083,8 @@ export component AppTray inherits SystemTrayIcon {
     in property <string> tray-tooltip: "Silent Performance";
     in property <int> active-mode: 1;
     in property <bool> overlay-on;
+    // The overlay's shortcut ("" = none).
+    in property <string> overlay-shortcut;
     in property <bool> control-supported: true;
     icon: root.tray-icon;
     tooltip: root.tray-tooltip;
@@ -1055,7 +1104,7 @@ export component AppTray inherits SystemTrayIcon {
         if root.control-supported: MenuItem { title: (root.active-mode == 2 ? "● " : "    ") + @tr("Game"); activated => { root.select-mode(2); } }
         if root.control-supported: MenuItem { title: (root.active-mode == 3 ? "● " : "    ") + @tr("Max"); activated => { root.select-mode(3); } }
         MenuSeparator { }
-        MenuItem { title: (root.overlay-on ? "✓ " : "    ") + @tr("Overlay (Ctrl+Shift+O)"); activated => { root.toggle-overlay(); } }
+        MenuItem { title: (root.overlay-on ? "✓ " : "    ") + @tr("Show the overlay") + (root.overlay-shortcut == "" ? "" : " (" + root.overlay-shortcut + ")"); activated => { root.toggle-overlay(); } }
         MenuSeparator { }
         MenuItem { title: @tr("Quit"); activated => { root.quit(); } }
     }

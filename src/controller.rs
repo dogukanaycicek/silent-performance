@@ -142,15 +142,26 @@ impl Drop for CpuClockGuard {
     }
 }
 
+/// The BIOS keeps manual fan levels for only about 120 s after its thermal mode was last set. Then
+/// it takes the fans back, ignores further fan levels (repeating them does not extend the time) and
+/// puts back its own CPU limits for the mode. Setting the mode again starts a new 120 s, so while
+/// the app runs the fans the mode is set again this often (seconds).
+const BIOS_MODE_REFRESH_S: u64 = 90;
+
+/// Sets a profile's BIOS thermal mode and GPU Dynamic Boost (written only if it differs).
+fn set_bios_mode(b: &HpBios, performance: &PerformanceProfile) {
+    if let Err(e) = b.set_thermal_mode(bios_mode_value(performance.bios_mode)) {
+        log::write(format!("Could not set the BIOS mode: {e}"));
+    }
+    if let Err(e) = b.set_gpu_boost(performance.gpu_boost) {
+        log::write(format!("Could not set GPU Dynamic Boost: {e}"));
+    }
+}
+
 /// Applies a profile's BIOS mode, GPU boost, CPU limits, and CPU turbo and highest clock.
 fn apply_performance(bios: Option<&HpBios>, ryzen: Option<&RyzenSmu>, performance: &PerformanceProfile) {
     if let Some(b) = bios {
-        if let Err(e) = b.set_thermal_mode(bios_mode_value(performance.bios_mode)) {
-            log::write(format!("Could not set the BIOS mode: {e}"));
-        }
-        if let Err(e) = b.set_gpu_boost(performance.gpu_boost) {
-            log::write(format!("Could not set GPU Dynamic Boost: {e}"));
-        }
+        set_bios_mode(b, performance);
     }
     if let Some(r) = ryzen {
         apply_cpu_limits(r, performance);
@@ -374,7 +385,11 @@ fn work_loop(
     let mut boost = FanBoost::default();
     let mut gpu_limiter = GpuLimiter::default();
     let mut applied_performance: Option<PerformanceProfile> = None;
+    // When the app last set its own CPU limits or BIOS mode (see `APPLY_SETTLE_S`).
     let mut last_apply: Option<Instant> = None;
+    // When the BIOS thermal mode was last set (see `BIOS_MODE_REFRESH_S`); `None` once the fans were
+    // handed back to the BIOS, so the mode is set again as soon as the app takes them.
+    let mut last_mode_set: Option<Instant> = None;
     let mut applied_clock_limit: Option<Option<u32>> = None;
     let mut reapplied_since_log: u32 = 0;
     let mut last_reapply_log: Option<Instant> = None;
@@ -445,6 +460,7 @@ fn work_loop(
             apply_performance(bios, ryzen, &performance);
             applied_performance = Some(performance);
             last_apply = Some(Instant::now());
+            last_mode_set = Some(Instant::now());
         } else if let (true, Some(r), Some(table)) = (control, ryzen, cpu_power.as_ref()) {
             if cpu_limits_drifted(table, &performance) {
                 apply_cpu_limits(r, &performance);
@@ -465,6 +481,19 @@ fn work_loop(
                         last_reapply_log = Some(Instant::now());
                     }
                 }
+            }
+        }
+        // Keep the BIOS taking the app's fan levels (see `BIOS_MODE_REFRESH_S`). Left out during
+        // full fan speed, which uses another command; at such temperatures the BIOS runs the fans
+        // fast on its own as well. The BIOS sets its own CPU limits again about a second later,
+        // which the check above then puts back without counting it as another program's change.
+        if let (true, Some(b), true) = (control, bios, config.fan_control) {
+            let due = last_mode_set.is_none_or(|t| t.elapsed().as_secs() >= BIOS_MODE_REFRESH_S);
+            if due && !fan.in_emergency() {
+                set_bios_mode(b, &performance);
+                last_mode_set = Some(Instant::now());
+                last_apply = Some(Instant::now());
+                fan.resend_now();
             }
         }
         if control && last_clock_check.elapsed().as_secs() >= CPU_CLOCK_CHECK_EVERY_S {
@@ -552,6 +581,7 @@ fn work_loop(
                     fan.reset();
                     boost.reset();
                 }
+                last_mode_set = None;
                 ControlState::Paused
             }
             Some(b) => {
