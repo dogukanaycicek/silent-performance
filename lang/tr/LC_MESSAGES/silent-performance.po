@@ -179,11 +179,11 @@ msgstr "Oyun değil"
 msgid "Overlay"
 msgstr "Gösterge"
 
-msgid "Show the overlay (Ctrl+Shift+O)"
-msgstr "Ekran göstergesi (Ctrl+Shift+O)"
+msgid "Show the overlay"
+msgstr "Ekran göstergesi"
 
-msgid "A small readout over games in windowed and borderless mode (not exclusive full screen). Clicks go through it. Turn it on to see your changes right away."
-msgstr "Pencereli ve kenarlıksız modda (özel tam ekranda değil) oyunun üzerinde görünen küçük bir gösterge. Tıklamaları engellemez. Açıkken yapılan değişiklikler anında görülür."
+msgid "A small readout over the games in the Games tab, in windowed and borderless mode (not exclusive full screen). Clicks go through it. While this tab is open it also shows over this window, so changes show right away."
+msgstr "Oyunlar sekmesindeki oyunların üzerinde, pencereli ve kenarlıksız modda (özel tam ekranda değil) görünen küçük bir gösterge. Tıklamaları engellemez. Bu sekme açıkken bu pencerenin üzerinde de görünür, böylece değişiklikler anında görülür."
 
 msgid "Multiplane overlay (MPO) is turned off in Windows on this PC, so any window over a game, this overlay included, costs some FPS and adds input lag. To turn it on, delete the value OverlayTestMode under HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm and restart the PC."
 msgstr "Bu bilgisayarda Windows'un çok katmanlı görüntü (MPO) özelliği kapalı. Bu yüzden oyunun üzerindeki her pencere, bu gösterge de dahil, FPS'i biraz düşürür ve gecikmeyi artırır. Açmak için HKLM\\SOFTWARE\\Microsoft\\Windows\\Dwm altındaki OverlayTestMode değeri silinmeli ve bilgisayar yeniden başlatılmalı."
@@ -260,8 +260,20 @@ msgstr "Uygulama, Başlat menüsünden (\"Silent Performance\") UAC onayı olmad
 msgid "Shortcuts (also while gaming)"
 msgstr "Kısayollar (oyun sırasında da çalışır)"
 
-msgid "Ctrl+Shift+O: overlay on/off · Ctrl+Shift+M: quick menu with modes, profiles and graphs (Esc or the same keys close it) · Ctrl+Shift+1/2/3/4: Quiet/Balanced/Game/Max."
-msgstr "Ctrl+Shift+O: ekran göstergesini açar ya da kapatır · Ctrl+Shift+M: modların, profillerin ve grafiklerin olduğu hızlı menü (Esc ya da aynı tuşlarla kapanır) · Ctrl+Shift+1/2/3/4: Sessiz/Dengeli/Oyun/Maksimum."
+msgid "Overlay on/off"
+msgstr "Ekran göstergesi aç/kapat"
+
+msgid "Quick menu"
+msgstr "Hızlı menü"
+
+msgid "Press the new keys…"
+msgstr "Yeni tuşlar bekleniyor…"
+
+msgid "Click a shortcut to change it. The quick menu shows modes, profiles and graphs; Esc or its shortcut closes it."
+msgstr "Değiştirmek için kısayola tıklanır. Hızlı menüde modlar, profiller ve grafikler var; Esc ya da menünün kısayolu onu kapatır."
+
+msgid "Ctrl, Alt or Win with a key, or an F key alone. Esc cancels, Backspace removes the shortcut."
+msgstr "Ctrl, Alt ya da Win ile bir tuş veya tek başına bir F tuşu. Esc vazgeçer, Backspace kısayolu kaldırır."
 
 msgid "Close"
 msgstr "Kapat"
@@ -277,9 +289,6 @@ msgstr "Fanlar (dev/dk)"
 
 msgid "Open"
 msgstr "Aç"
-
-msgid "Overlay (Ctrl+Shift+O)"
-msgstr "Ekran göstergesi (Ctrl+Shift+O)"
 
 msgid "Quit"
 msgstr "Çıkış"
@@ -379,6 +388,12 @@ msgstr "Oyun: {} · {}"
 
 msgid "Esc or {}: back to the game"
 msgstr "Esc ya da {}: oyuna dönüş"
+
+msgid "Esc: back to the game"
+msgstr "Esc: oyuna dönüş"
+
+msgid "{} would work while typing too: use Ctrl, Alt or Win with a key, or an F key alone."
+msgstr "{} yazı yazarken de çalışır: Ctrl, Alt ya da Win ile bir tuş veya tek başına bir F tuşu seçilmeli."
 
 msgid "Already used by another program, so they do nothing: {}"
 msgstr "Başka bir program kullandığı için çalışmayan kısayollar: {}"

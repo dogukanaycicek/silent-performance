@@ -90,16 +90,29 @@ impl GameIndex {
     }
 
     /// The game a running program belongs to: a game added by hand by its exact path, otherwise the
-    /// deepest install folder that contains it.
+    /// deepest install folder that contains it. A game added by hand also covers the programs in
+    /// subfolders of its own folder: Unreal Engine games are started from a small program that
+    /// launches the real one from `<Game>\Binaries\Win64` (VALORANT.exe and
+    /// ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe, for one). Other programs next to it
+    /// do not count. Between equally deep folders, the game added by hand wins.
     pub fn game_of(&self, program: &str) -> Option<&Game> {
         let program = normalize(program);
-        let mut best: Option<(usize, &Game)> = None;
+        let inside = |folder: &str| {
+            program.len() > folder.len() && program.starts_with(folder) && program.as_bytes()[folder.len()] == b'\\'
+        };
+        let mut best: Option<((usize, bool), &Game)> = None;
         for (key, game) in &self.games {
             let score = if game.manual {
-                (program == *key).then_some(usize::MAX)
+                let folder = key.rsplit_once('\\').map_or("", |(folder, _)| folder);
+                let in_subfolder = !folder.is_empty()
+                    && inside(folder)
+                    && program[folder.len() + 1..].contains('\\');
+                match program == *key {
+                    true => Some((usize::MAX, true)),
+                    false => in_subfolder.then_some((folder.len(), true)),
+                }
             } else {
-                (program.len() > key.len() && program.starts_with(key.as_str()) && program.as_bytes()[key.len()] == b'\\')
-                    .then_some(key.len())
+                inside(key).then_some((key.len(), false))
             };
             if let Some(score) = score {
                 if best.is_none_or(|(s, _)| score > s) {
@@ -150,7 +163,8 @@ impl ProcessWatcher {
     }
 }
 
-fn process_path(pid: u32) -> Option<String> {
+/// Full path of the program running as process `pid`.
+pub fn process_path(pid: u32) -> Option<String> {
     if pid <= 4 {
         return None;
     }
@@ -427,8 +441,26 @@ mod tests {
         assert_eq!(of(r"d:/steamlibrary/STEAMAPPS/common/cyberpunk 2077/REDprelauncher.exe").as_deref(), Some("Cyberpunk 2077"));
         assert_eq!(of(r"D:\SteamLibrary\steamapps\common\Cyberpunk 2077 Tools\tool.exe").as_deref(), Some("Cyberpunk 2077 Tools"));
         assert_eq!(of(r"C:\Games\Other\other.exe").as_deref(), Some("other.exe"));
-        assert_eq!(of(r"C:\Games\Other\helper.exe"), None, "only the exact program added by hand");
+        assert_eq!(of(r"C:\Games\Other\helper.exe"), None, "not the programs next to one added by hand");
         assert_eq!(of(r"C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe"), None);
+    }
+
+    #[test]
+    fn a_game_added_by_hand_covers_the_program_it_starts() {
+        let index = GameIndex::new([
+            game(r"C:\Riot Games\VALORANT\live\VALORANT.exe", true),
+            game(r"C:\Program Files (x86)\Steam\steamapps\common\Other", false),
+            game(r"C:\Program Files (x86)\Steam\steamapps\common\Other\Other.exe", true),
+        ]);
+        let of = |p: &str| index.game_of(p).map(|g| g.path.clone());
+        let valorant = Some(r"C:\Riot Games\VALORANT\live\VALORANT.exe");
+        assert_eq!(of(r"C:\Riot Games\VALORANT\live\VALORANT.exe").as_deref(), valorant);
+        assert_eq!(of(r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe").as_deref(), valorant);
+        assert_eq!(of(r"C:\Riot Games\VALORANT\live\UnrealCEFSubProcess.exe"), None);
+        assert_eq!(of(r"C:\Riot Games\Riot Client\RiotClientServices.exe"), None);
+        // The one added by hand wins over the library folder it lies in.
+        let other = Some(r"C:\Program Files (x86)\Steam\steamapps\common\Other\Other.exe");
+        assert_eq!(of(r"C:\Program Files (x86)\Steam\steamapps\common\Other\Other\Binaries\Win64\Other-Win64-Shipping.exe").as_deref(), other);
     }
 
     #[test]

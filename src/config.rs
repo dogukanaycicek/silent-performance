@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hotkeys::Shortcut;
+
 pub const FAN_RPM_MIN: u32 = 1500;
 pub const FAN_RPM_MAX: u32 = 5900;
 pub const START_TEMP_MIN: u32 = 40;
@@ -322,6 +324,70 @@ pub struct Config {
     pub background_relief: bool,
     /// Language of the interface.
     pub language: Language,
+    /// Keyboard shortcuts.
+    pub shortcuts: Shortcuts,
+}
+
+/// Keyboard shortcuts in the settings form ("Ctrl+Shift+O"); empty means none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shortcuts {
+    pub overlay: String,
+    pub menu: String,
+    pub quiet: String,
+    pub balanced: String,
+    pub game: String,
+    pub max: String,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        Self {
+            overlay: "Ctrl+Shift+O".into(),
+            menu: "Ctrl+Shift+M".into(),
+            quiet: "Ctrl+Shift+1".into(),
+            balanced: "Ctrl+Shift+2".into(),
+            game: "Ctrl+Shift+3".into(),
+            max: "Ctrl+Shift+4".into(),
+        }
+    }
+}
+
+impl Shortcuts {
+    /// In `Hotkey::ALL` order: overlay, quick menu, Quiet, Balanced, Game, Max.
+    fn slots(&mut self) -> [&mut String; 6] {
+        [&mut self.overlay, &mut self.menu, &mut self.quiet, &mut self.balanced, &mut self.game, &mut self.max]
+    }
+
+    /// The shortcut of each action, in `Hotkey::ALL` order.
+    pub fn all(&self) -> [Option<Shortcut>; 6] {
+        [&self.overlay, &self.menu, &self.quiet, &self.balanced, &self.game, &self.max].map(|s| Shortcut::parse(s))
+    }
+
+    /// Gives action `index` a new shortcut, or none. An action that had the same one loses it.
+    pub fn set(&mut self, index: usize, shortcut: Option<Shortcut>) {
+        let text = shortcut.map(Shortcut::to_setting).unwrap_or_default();
+        for (i, slot) in self.slots().into_iter().enumerate() {
+            if i == index {
+                *slot = text.clone();
+            } else if shortcut.is_some() && Shortcut::parse(slot) == shortcut {
+                slot.clear();
+            }
+        }
+    }
+
+    /// Unreadable shortcuts go back to their default; a shortcut used twice stays with the first.
+    fn sanitized(mut self) -> Self {
+        let defaults = Shortcuts::default().all();
+        let mut seen = Vec::new();
+        for (slot, default) in self.slots().into_iter().zip(defaults) {
+            let shortcut = if slot.is_empty() { None } else { Shortcut::parse(slot).or(default) };
+            let shortcut = shortcut.filter(|s| !seen.contains(s));
+            seen.extend(shortcut);
+            *slot = shortcut.map(Shortcut::to_setting).unwrap_or_default();
+        }
+        self
+    }
 }
 
 /// Language of the interface.
@@ -557,6 +623,7 @@ impl Default for Config {
             overlay_settings: OverlaySettings::default(),
             background_relief: true,
             language: Language::Auto,
+            shortcuts: Shortcuts::default(),
         }
     }
 }
@@ -773,6 +840,7 @@ impl Config {
             self.active = DEFAULT_PLUGGED_PROFILE.into();
         }
         self.overlay_settings = self.overlay_settings.sanitized();
+        self.shortcuts = self.shortcuts.sanitized();
         self
     }
 
@@ -987,5 +1055,23 @@ mod tests {
             s.set_shown(item, false);
             assert!(!s.shows(item));
         }
+    }
+
+    #[test]
+    fn a_shortcut_moves_to_its_new_action_and_bad_ones_are_repaired() {
+        let mut s = Shortcuts::default();
+        s.set(1, Shortcut::parse("Ctrl+Shift+O"));
+        assert_eq!((s.overlay.as_str(), s.menu.as_str()), ("", "Ctrl+Shift+O"));
+        s.set(0, None);
+        assert_eq!(s.overlay, "");
+
+        let mut c = Config::default();
+        c.shortcuts.quiet = "nonsense".into();
+        c.shortcuts.max = "ctrl+shift+m".into();
+        c.shortcuts.game = String::new();
+        let c = c.repaired();
+        assert_eq!(c.shortcuts.quiet, "Ctrl+Shift+1");
+        assert_eq!(c.shortcuts.max, "");
+        assert_eq!(c.shortcuts.game, "");
     }
 }

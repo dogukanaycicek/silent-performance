@@ -11,12 +11,13 @@ const RAMP_UP_RPM_PER_S: f32 = 300.0;
 const RAMP_DOWN_RPM_PER_S: f32 = 100.0;
 /// The target must stay lower for this long before the fans start slowing down.
 const DOWN_HOLD_S: u32 = 8;
-/// The level is repeated this often: well within the BIOS's ~120 s manual-level timeout, and soon
-/// enough to end a change made by other software. OMEN Gaming Hub hands the fans to BIOS automatic
-/// control during games, and the BIOS then runs them up to ~5400 rpm; the fans need about 6 s to
-/// speed up, so a 2 s repeat takes them back before they have gained much speed. The fan levels
-/// read back from the BIOS jitter too much to detect the change itself. The cost is one BIOS call
-/// every 2 s (showing the fan speeds takes two every second).
+/// The level is repeated this often, soon enough to end a change made by other software. Repeating
+/// it does not extend the BIOS's ~120 s manual-fan countdown: only setting the BIOS thermal mode
+/// does, which the controller does every `BIOS_MODE_REFRESH_S`. OMEN Gaming Hub hands the fans to
+/// BIOS automatic control during games, and the BIOS then runs them up to ~5400 rpm; the fans need
+/// about 6 s to speed up, so a 2 s repeat takes them back before they have gained much speed. The
+/// fan levels read back from the BIOS jitter too much to detect the change itself. The cost is one
+/// BIOS call every 2 s (showing the fan speeds takes two every second).
 const RESEND_S: u32 = 2;
 
 const EMERGENCY_CPU_C: f32 = 100.0;

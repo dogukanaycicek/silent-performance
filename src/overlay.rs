@@ -1,6 +1,6 @@
 //! In-game overlay: a small always-on-top window that never takes the focus and lets every click
 //! through. Nothing is injected into the game (anti-cheat safe), so it shows over games in windowed
-//! and borderless mode but not in exclusive full screen.
+//! and borderless mode but not in exclusive full screen. It shows only while a game is in front.
 //!
 //! It is drawn with GDI into a 32-bit bitmap with real transparency (`UpdateLayeredWindow`). GDI
 //! cannot draw transparent text, so the text is drawn bright on black and its brightness becomes
@@ -194,6 +194,8 @@ pub struct Overlay {
     hwnd: HWND,
     /// The user wants it shown (it is hidden while there is nothing to show).
     wanted: Cell<bool>,
+    /// A game is in front: the overlay only shows over games.
+    in_game: Cell<bool>,
     lines: RefCell<Vec<Vec<Item>>>,
     settings: RefCell<OverlaySettings>,
     drawn: RefCell<Option<Drawn>>,
@@ -243,6 +245,7 @@ impl Overlay {
                 hwnd,
                 hook,
                 wanted: Cell::new(false),
+                in_game: Cell::new(false),
                 lines: RefCell::new(Vec::new()),
                 settings: RefCell::new(OverlaySettings::default()),
                 drawn: RefCell::new(None),
@@ -260,6 +263,20 @@ impl Overlay {
         self.refresh();
     }
 
+    /// Turned on and a game is in front, so it is on screen.
+    pub fn is_shown(&self) -> bool {
+        self.wanted.get() && self.in_game.get()
+    }
+
+    /// Whether a game is in front. Returns true if that changed.
+    pub fn set_in_game(&self, in_game: bool) -> bool {
+        if self.in_game.replace(in_game) == in_game {
+            return false;
+        }
+        self.refresh();
+        true
+    }
+
     /// Where it is on screen while shown.
     pub fn bounds(&self) -> Option<RECT> {
         self.bounds.get()
@@ -274,7 +291,7 @@ impl Overlay {
 
     fn refresh(&self) {
         let lines = self.lines.borrow().clone();
-        if !self.wanted.get() || lines.is_empty() {
+        if !self.is_shown() || lines.is_empty() {
             self.hide();
             return;
         }
@@ -321,6 +338,14 @@ impl Drop for Overlay {
 thread_local! {
     /// The overlay window while it is on screen.
     static SHOWN: Cell<Option<HWND>> = const { Cell::new(None) };
+    /// Called when another window comes to the front (see `on_foreground_change`).
+    static ON_FOREGROUND: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Runs `callback` on this thread whenever another window comes to the front, so the overlay can
+/// follow the game right away instead of at the next once-a-second update.
+pub fn on_foreground_change(callback: impl Fn() + 'static) {
+    ON_FOREGROUND.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
 }
 
 /// Timer that puts the overlay on top once more shortly after another window came to the front.
@@ -337,6 +362,11 @@ fn keep_on_top(hwnd: HWND) {
 /// overlay back on top right away and again half a second later, once the game has settled.
 /// Nothing runs while the window in front stays the same.
 unsafe extern "system" fn foreground_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+    ON_FOREGROUND.with(|slot| {
+        if let Some(callback) = slot.borrow().as_ref() {
+            callback();
+        }
+    });
     if let Some(hwnd) = SHOWN.with(Cell::get) {
         keep_on_top(hwnd);
         unsafe {

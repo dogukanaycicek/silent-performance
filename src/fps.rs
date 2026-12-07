@@ -103,6 +103,31 @@ struct Latency {
     sum_ms: f64,
     count: u32,
     layouts: HashMap<(u16, u8), Option<Layout>>,
+    /// What arrived for this game, written to the log once if no latency comes of it.
+    seen: Seen,
+    /// Reads in a row with frames but no latency.
+    empty_reads: u32,
+    reported: bool,
+}
+
+/// Event counts for one game, to tell from the log which step is missing when no latency shows.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    reflex: u32,
+    /// Reflex stages marking the frame that picked up a ping...
+    ping_stages: u32,
+    /// ...and how many of them found the ping they belong to.
+    pinged_frames: u32,
+    pings: u32,
+    presents: u32,
+    /// Frames presented that were matched to a Reflex frame.
+    matched: u32,
+    queued: u32,
+    on_screen: u32,
+    /// Frames on screen that carry a ping.
+    pinged_on_screen: u32,
+    /// Ping-to-frame-start times below 0 or of a second or more, left out.
+    out_of_range: u32,
 }
 
 impl Latency {
@@ -121,10 +146,12 @@ impl Latency {
         let (simulation_start, ping) = match marker {
             Some((_, frame)) => {
                 frame.used = true;
+                self.seen.matched += 1;
                 (frame.simulation_start, frame.ping)
             }
             None => (None, None),
         };
+        self.seen.presents += 1;
         let queue = self.presented.entry(thread).or_default();
         queue.push_back(Frame { start: time, simulation_start, ping });
         if queue.len() > 8 {
@@ -133,13 +160,18 @@ impl Latency {
     }
 
     fn on_reflex(&mut self, name: &[u8], data: &[u8], time: i64) {
-        if name == b"PCLStatsInput" {
+        // Games built with an older Reflex SDK (Valorant, for one) send the same events, with the
+        // same fields, as "ReflexStats…" instead of "PCLStats…".
+        let Some(name) = name.strip_prefix(b"PCLStats").or_else(|| name.strip_prefix(b"ReflexStats")) else { return };
+        if name == b"Input" {
+            self.seen.pings += 1;
             self.last_ping = Some(time);
             return;
         }
-        if !name.starts_with(b"PCLStatsEvent") || data.len() < 12 {
+        if !name.starts_with(b"Event") || data.len() < 12 {
             return;
         }
+        self.seen.reflex += 1;
         let marker = u32::from_le_bytes(data[0..4].try_into().unwrap_or_default());
         let frame_id = u64::from_le_bytes(data[4..12].try_into().unwrap_or_default());
         let entry = self.reflex_frames.entry(frame_id).or_default();
@@ -150,7 +182,13 @@ impl Latency {
                 self.out_of_band = true;
                 entry.present_start = Some(time);
             }
-            PC_LATENCY_PING => entry.ping = self.last_ping.take(),
+            PC_LATENCY_PING => {
+                self.seen.ping_stages += 1;
+                entry.ping = self.last_ping.take();
+                if entry.ping.is_some() {
+                    self.seen.pinged_frames += 1;
+                }
+            }
             _ => {}
         }
         if self.reflex_frames.len() > 64 {
@@ -160,7 +198,21 @@ impl Latency {
     }
 
     fn on_queued(&mut self, thread: u32, sequence: u32) {
-        if let Some(frame) = self.presented.get_mut(&thread).and_then(VecDeque::pop_front) {
+        let frame = match self.presented.get_mut(&thread).and_then(VecDeque::pop_front) {
+            Some(frame) => Some(frame),
+            // DirectX 11 drivers (NVIDIA's, for one) may hand a present to a thread of their own and
+            // queue it from there: then it is the game's oldest frame not queued yet, as PresentMon
+            // assumes too.
+            None => self
+                .presented
+                .values()
+                .filter_map(|queue| queue.front().map(|f| f.start))
+                .min()
+                .and_then(|oldest| self.presented.values_mut().find(|q| q.front().is_some_and(|f| f.start == oldest)))
+                .and_then(VecDeque::pop_front),
+        };
+        if let Some(frame) = frame {
+            self.seen.queued += 1;
             self.queued.insert(sequence, frame);
             if self.queued.len() > 64 {
                 let oldest_kept = frame.start - 10_000_000;
@@ -172,9 +224,13 @@ impl Latency {
     /// The frame with this submit number reached the screen at `time`.
     fn on_screen(&mut self, sequence: u32, time: i64) {
         let Some(frame) = self.queued.remove(&sequence) else { return };
+        self.seen.on_screen += 1;
         let start = frame.simulation_start.or(self.last_simulation_start);
         if frame.simulation_start.is_some() {
             self.last_simulation_start = frame.simulation_start;
+        }
+        if frame.ping.is_some() {
+            self.seen.pinged_on_screen += 1;
         }
         if let (Some(simulation), Some(ping)) = (frame.simulation_start, frame.ping) {
             let sample = (simulation - ping) as f64 / TICKS_PER_MS;
@@ -183,6 +239,8 @@ impl Latency {
                     Some(smoothed) => smoothed + 0.1 * (sample - smoothed),
                     None => sample,
                 });
+            } else {
+                self.seen.out_of_range += 1;
             }
         }
         if let (Some(input), Some(start)) = (self.input_to_start_ms, start) {
@@ -252,7 +310,37 @@ impl Latency {
         let average = (self.count > 0).then(|| (self.sum_ms / self.count as f64) as f32);
         self.sum_ms = 0.0;
         self.count = 0;
+        if average.is_some() || self.seen.presents == 0 {
+            self.empty_reads = 0;
+        } else {
+            self.empty_reads += 1;
+        }
         average
+    }
+
+    /// After 15 reads in a row with frames but no latency, once per game: what arrived so far.
+    fn missing_report(&mut self) -> Option<String> {
+        if self.reported || self.empty_reads < 15 {
+            return None;
+        }
+        self.reported = true;
+        let s = self.seen;
+        Some(format!(
+            "No latency for process {}: {} Reflex stages ({} ping stages, {} with their ping), {} pings, \
+             {} frames presented ({} matched to a Reflex frame), {} queued, {} on screen ({} with a ping, \
+             {} ping times out of range)",
+            self.target,
+            s.reflex,
+            s.ping_stages,
+            s.pinged_frames,
+            s.pings,
+            s.presents,
+            s.matched,
+            s.queued,
+            s.on_screen,
+            s.pinged_on_screen,
+            s.out_of_range
+        ))
     }
 }
 
@@ -575,11 +663,20 @@ impl FpsCounter {
         let elapsed = self.last_read.elapsed().as_secs_f32();
         self.last_read = Instant::now();
         TARGET.store(pid, Ordering::Relaxed);
-        let Ok(mut state) = STATE.lock() else { return FrameStats::default() };
-        let Some(state) = state.as_mut() else { return FrameStats::default() };
-        let presents = std::mem::take(&mut state.presents);
-        let fps = presents.get(&pid).filter(|_| elapsed > 0.2).map(|&frames| frames as f32 / elapsed);
-        let latency_ms = state.latency.as_mut().filter(|l| l.target == pid).and_then(Latency::take);
+        let (fps, latency_ms, report) = {
+            let Ok(mut state) = STATE.lock() else { return FrameStats::default() };
+            let Some(state) = state.as_mut() else { return FrameStats::default() };
+            let presents = std::mem::take(&mut state.presents);
+            let fps = presents.get(&pid).filter(|_| elapsed > 0.2).map(|&frames| frames as f32 / elapsed);
+            match state.latency.as_mut().filter(|l| l.target == pid) {
+                Some(latency) => (fps, latency.take(), latency.missing_report()),
+                None => (fps, None, None),
+            }
+        };
+        // Written outside the lock: the event thread waits on it.
+        if let Some(report) = report {
+            crate::log::write(report);
+        }
         FrameStats { fps, latency_ms }
     }
 }
@@ -626,6 +723,21 @@ mod tests {
         latency.on_queued(1, 43);
         latency.on_screen(43, ms(35.0));
         assert_eq!(latency.take(), Some(14.0));
+    }
+
+    #[test]
+    fn older_reflex_names_and_driver_threads_count_too() {
+        let mut latency = Latency::default();
+        let event = |marker: u32, frame: u64| [marker.to_le_bytes().as_slice(), frame.to_le_bytes().as_slice()].concat();
+        latency.on_reflex(b"ReflexStatsInput", &[], ms(0.0));
+        latency.on_reflex(b"ReflexStatsEvent", &event(SIMULATION_START, 3), ms(2.0));
+        latency.on_reflex(b"ReflexStatsEvent", &event(PC_LATENCY_PING, 3), ms(3.0));
+        latency.on_reflex(b"ReflexStatsEvent", &event(MARKER_PRESENT_START, 3), ms(6.0));
+        // The game presents on thread 1, the driver queues the frame from thread 9.
+        latency.on_present(1, ms(7.0));
+        latency.on_queued(9, 50);
+        latency.on_screen(50, ms(12.0));
+        assert_eq!(latency.take(), Some(12.0));
     }
 
     #[test]

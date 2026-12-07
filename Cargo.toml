@@ -1,6 +1,6 @@
 [package]
 name = "silent-performance"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "Lightweight Windows tray app for quiet, cool and stable HP OMEN laptops"
 license = "GPL-3.0-or-later"

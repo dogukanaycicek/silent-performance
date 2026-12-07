@@ -31,7 +31,7 @@ use silent_performance::config::{
 use silent_performance::controller::{self, Command, ControlState, Snapshot};
 use silent_performance::fps::{FpsCounter, FrameStats};
 use silent_performance::games::{self, Game, GameEvent, GameIndex, GameTracker, ProcessWatcher};
-use silent_performance::hotkeys::{self, Hotkey};
+use silent_performance::hotkeys::{self, Hotkey, Shortcut};
 use silent_performance::overlay::{self, Overlay, OverlayReading};
 use silent_performance::background::Relief;
 use silent_performance::i18n::{self, tr, trf};
@@ -181,6 +181,22 @@ fn apply_performance_to_ui(window: &AppWindow, performance: PerformanceProfile) 
     window.set_perf_gpu_core_offset_saved(performance.gpu_core_offset_mhz as f32);
     window.set_perf_gpu_memory_offset_saved(performance.gpu_memory_offset_mhz as f32);
 }
+
+/// Shows the keyboard shortcuts in the window, the tray menu and the quick menu.
+fn show_shortcuts(window: &AppWindow, tray: &AppTray, menu: &QuickMenu, config: &Config) {
+    let texts: Vec<SharedString> =
+        config.shortcuts.all().iter().map(|s| s.map(Shortcut::describe).unwrap_or_default().into()).collect();
+    tray.set_overlay_shortcut(texts[Hotkey::ToggleOverlay.index()].clone());
+    let menu_keys = texts[Hotkey::ToggleMenu.index()].clone();
+    menu.set_close_hint(match menu_keys.is_empty() {
+        true => tr("Esc: back to the game").into(),
+        false => trf("Esc or {}: back to the game", &[&menu_keys]).into(),
+    });
+    window.set_shortcut_texts(ModelRc::new(VecModel::from(texts)));
+}
+
+/// The tab where the overlay also shows over the app's own window.
+const OVERLAY_TAB: i32 = 4;
 
 /// Shows the active mode, its profiles and the active profile's settings.
 fn show_profile(window: &AppWindow, tray: &AppTray, menu: &QuickMenu, config: &Config) {
@@ -1282,7 +1298,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Quit in the tray menu ends it.
     window.window().on_close_requested(|| CloseRequestResponse::HideWindow);
 
-    // In-game overlay (Ctrl+Shift+O): click-through, redrawn once a second while shown.
+    // In-game overlay (Ctrl+Shift+O by default): click-through, redrawn once a second while shown.
     let overlay: Option<Rc<Overlay>> =
         Overlay::create().map_err(|e| log::write(format!("Could not create the overlay: {e}"))).ok().map(Rc::new);
     // The latest frame rate, so the overlay can be redrawn right after a setting changes.
@@ -1420,7 +1436,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    // Quick menu (Ctrl+Shift+M): opens over the game at the overlay's corner and takes the focus so
+    // Quick menu (Ctrl+Shift+M by default): opens over the game at the overlay's corner and takes the focus so
     // it can be clicked. Esc, the same keys or clicking back into the game close it; the first two
     // give the focus back to the game.
     let history = Rc::new(RefCell::new(History::default()));
@@ -1428,7 +1444,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let menu_hwnd: Rc<Cell<Option<HWND>>> = Rc::new(Cell::new(None));
     let menu_had_focus = Rc::new(Cell::new(false));
     let menu_previous_focus: Rc<Cell<Option<HWND>>> = Rc::new(Cell::new(None));
-    menu.set_close_hint(trf("Esc or {}: back to the game", &[&hotkeys::describe(Hotkey::ToggleMenu)]).into());
+    show_shortcuts(&window, &tray, &menu, &config.borrow());
     let close_menu: Rc<dyn Fn(bool)> = {
         let menu_weak = menu.as_weak();
         let menu_open = menu_open.clone();
@@ -1534,7 +1550,7 @@ fn main() -> Result<(), slint::PlatformError> {
         })
     };
     HOTKEY_HANDLER.with(|handler| *handler.borrow_mut() = Some(on_hotkey));
-    let hotkey_failures = hotkeys::spawn(|key| {
+    let (hotkeys, hotkey_failures) = hotkeys::spawn(config.borrow().shortcuts.all(), |key| {
         let _ = slint::invoke_from_event_loop(move || {
             let handler = HOTKEY_HANDLER.with(|handler| handler.borrow().clone());
             if let Some(handler) = handler {
@@ -1542,12 +1558,123 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     });
-    if let Ok(failed) = hotkey_failures.recv_timeout(Duration::from_secs(2)) {
-        if !failed.is_empty() {
-            log::write(format!("Shortcuts already used by another program: {}", failed.join(", ")));
-            window.set_shortcut_problem(trf("Already used by another program, so they do nothing: {}", &[&failed.join(", ")]).into());
+    let hotkeys = Rc::new(hotkeys);
+    // Shortcuts another program already uses, as of the last registration (checked every second).
+    let shortcut_problem: RefCell<Vec<Hotkey>> = RefCell::new(Vec::new());
+
+    // Changing a shortcut: while the new keys are entered no shortcut is registered, so they reach
+    // the window instead of switching something.
+    let end_shortcut_entry: Rc<dyn Fn()> = {
+        let hotkeys = hotkeys.clone();
+        let config = config.clone();
+        let window_weak = window.as_weak();
+        let tray_weak = tray.as_weak();
+        let menu_weak = menu.as_weak();
+        Rc::new(move || {
+            hotkeys.set(config.borrow().shortcuts.all());
+            hotkeys.pause(false);
+            if let (Some(window), Some(tray), Some(menu)) = (window_weak.upgrade(), tray_weak.upgrade(), menu_weak.upgrade()) {
+                window.set_capturing_shortcut(-1);
+                window.set_shortcut_capture_hint(SharedString::new());
+                show_shortcuts(&window, &tray, &menu, &config.borrow());
+            }
+        })
+    };
+    window.on_change_shortcut({
+        let hotkeys = hotkeys.clone();
+        let window_weak = window.as_weak();
+        move |index| {
+            hotkeys.pause(true);
+            if let Some(window) = window_weak.upgrade() {
+                window.set_capturing_shortcut(index);
+                window.set_shortcut_capture_hint(SharedString::new());
+            }
         }
-    }
+    });
+    window.on_shortcut_key({
+        let config = config.clone();
+        let dirty = dirty.clone();
+        let window_weak = window.as_weak();
+        let end = end_shortcut_entry.clone();
+        move |index, text, ctrl, alt, shift, win| {
+            let Some(&hotkey) = Hotkey::ALL.get(index as usize) else { return end() };
+            let shortcut = match text.as_str() {
+                // Esc: keep the shortcut as it was.
+                "\u{1b}" => return end(),
+                // Backspace: no shortcut.
+                "\u{8}" if !(ctrl || alt || shift || win) => None,
+                _ => {
+                    // A modifier alone: wait for the key.
+                    let Some(shortcut) = Shortcut::from_key_text(&text, ctrl, alt, shift, win) else { return };
+                    if !shortcut.allowed() {
+                        if let Some(window) = window_weak.upgrade() {
+                            window.set_shortcut_capture_hint(
+                                trf("{} would work while typing too: use Ctrl, Alt or Win with a key, or an F key alone.", &[&shortcut.describe()])
+                                    .into(),
+                            );
+                        }
+                        return;
+                    }
+                    Some(shortcut)
+                }
+            };
+            config.borrow_mut().shortcuts.set(hotkey.index(), shortcut);
+            dirty.set(true);
+            log::write(format!(
+                "Shortcut for {hotkey:?}: {}",
+                shortcut.map(Shortcut::to_setting).unwrap_or_else(|| "none".into())
+            ));
+            end();
+        }
+    });
+    window.on_cancel_shortcut({
+        let end = end_shortcut_entry.clone();
+        move || end()
+    });
+
+    // The overlay shows only while a game from the Games tab is in front, and over this app's
+    // window while its Overlay tab is open, so changes show right away. Checked when another window
+    // comes to the front and once a second (for tab changes and new games).
+    let check_overlay_front: Rc<dyn Fn()> = {
+        let overlay = overlay.clone();
+        let game_index = game_index.clone();
+        let config = config.clone();
+        let window_weak = window.as_weak();
+        let redraw_overlay = redraw_overlay.clone();
+        Rc::new(move || {
+            let Some(overlay) = overlay.as_ref() else { return };
+            // Also called from Windows' foreground event: if the settings are in use right now, the
+            // next check (within a second) catches up.
+            if config.try_borrow_mut().is_err() || game_index.try_borrow_mut().is_err() {
+                return;
+            }
+            let front = unsafe { GetForegroundWindow() };
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(front, Some(&mut pid));
+            }
+            let in_game = if pid == std::process::id() {
+                let main_window = unsafe { FindWindowW(PCWSTR::null(), w!("Silent Performance")) }.ok();
+                if main_window != Some(front) {
+                    // The quick menu over a game: the overlay stays as it is.
+                    return;
+                }
+                window_weak.upgrade().is_some_and(|w| w.get_current_tab() == OVERLAY_TAB)
+            } else {
+                games::process_path(pid).is_some_and(|path| {
+                    let index = game_index.borrow();
+                    index.game_of(&path).is_some_and(|game| !config.borrow().is_not_a_game(&game.path))
+                })
+            };
+            if overlay.set_in_game(in_game) {
+                redraw_overlay();
+            }
+        })
+    };
+    overlay::on_foreground_change({
+        let check = check_overlay_front.clone();
+        move || check()
+    });
 
     // Known tuning software running now (seen every 5 seconds with the game check), named in
     // the warning about other programs changing the same settings.
@@ -1576,6 +1703,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let config = config.clone();
         let dirty = dirty.clone();
         let window_weak = window.as_weak();
+        let tray_weak = tray.as_weak();
         let menu_weak = menu.as_weak();
         let refresh = refresh.clone();
         let refresh_games = refresh_games.clone();
@@ -1589,8 +1717,9 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(window) = window_weak.upgrade() {
                 show_overlay_settings(&window, &config.borrow());
             }
-            if let Some(menu) = menu_weak.upgrade() {
-                menu.set_close_hint(trf("Esc or {}: back to the game", &[&hotkeys::describe(Hotkey::ToggleMenu)]).into());
+            if let (Some(window), Some(tray), Some(menu)) = (window_weak.upgrade(), tray_weak.upgrade(), menu_weak.upgrade()) {
+                // The quick menu's close hint is translated text.
+                show_shortcuts(&window, &tray, &menu, &config.borrow());
             }
         }
     });
@@ -1623,8 +1752,28 @@ fn main() -> Result<(), slint::PlatformError> {
         let running_tools = running_tools.clone();
         move || {
             let snapshot = shared.lock().map(|s| s.clone()).unwrap_or_default();
-            let overlay_on = overlay.as_ref().is_some_and(|o| o.is_visible());
+            check_overlay_front();
+            // On screen: turned on and a game in front.
+            let overlay_on = overlay.as_ref().is_some_and(|o| o.is_shown());
             let window_open = window_weak.upgrade().is_some_and(|w| w.window().is_visible());
+            // Shortcuts another program already uses, after each registration.
+            if let Some(failed) = hotkey_failures.try_iter().last()
+                && *shortcut_problem.borrow() != failed
+            {
+                let all = config.borrow().shortcuts.all();
+                let names: Vec<String> =
+                    failed.iter().filter_map(|h| all[h.index()]).map(Shortcut::describe).collect();
+                if !names.is_empty() {
+                    log::write(format!("Shortcuts already used by another program: {}", names.join(", ")));
+                }
+                if let Some(window) = window_weak.upgrade() {
+                    window.set_shortcut_problem(match names.is_empty() {
+                        true => SharedString::new(),
+                        false => trf("Already used by another program, so they do nothing: {}", &[&names.join(", ")]).into(),
+                    });
+                }
+                *shortcut_problem.borrow_mut() = failed;
+            }
             // Slint creates the native window only once the event loop runs, so the minimize-to-tray
             // hook set right after showing the window can miss it (when the app starts with its window
             // open, for one). Setting it again on the same window changes nothing.
